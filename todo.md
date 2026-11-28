@@ -2,6 +2,7 @@
 - replace http.zig with dusty?
 - check adding timeout to async code? Can I?
 - use xit-db. Keep sqlite backend.
+- make favicon
 - error:
 ```
 thread 197014 panic: index out of bounds: index 40595, len 19221

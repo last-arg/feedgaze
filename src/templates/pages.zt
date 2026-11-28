@@ -979,3 +979,11 @@ pub templ ErrorPage(opts: ErrorOpts, nav: Navigation) {
     }
 }
 
+pub templ NotFoundPage(nav: Navigation) {
+    @Layout("Not Found", nav) {
+        <main>
+            <p>Not found</p>
+        </main>
+    }
+}
+

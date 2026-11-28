@@ -1,5 +1,6 @@
 const std = @import("std");
 const httpz = @import("httpz");
+const dusty = @import("dusty");
 const s = @import("storage.zig");
 const Storage = s.Storage;
 const print = std.debug.print;
@@ -50,24 +51,43 @@ const Global = struct {
     progress: std.Progress.Node,
     core_count: usize,
 
-    pub fn uncaughtError(global: *Global, req: *httpz.Request, resp: *httpz.Response, err: anyerror) void {
-        std.log.info("Server: '{s}' {}", .{req.url.path, err});
-        resp.status = 500;
+    pub fn notFound(global: *Global, req: *dusty.Request, resp: *dusty.Response) void {
+        std.log.info("Not Found: '{s}'", .{req.path});
+        resp.status = .not_found;
+        resp.content_type = .html;
+
+        const tags = global.storage.tags_all_with_ids(req.arena) catch @panic("Failed to get all tags");
+
+        var buf_body: [8 * 1024]u8 = undefined;
+        var body = resp.stream(&buf_body) catch @panic("Failed to create response stream");
+        const w = &body.interface;
+
+        pages.NotFoundPage.render(.{.{
+            .tags = tags,
+            .css_icons_hash = global.icon_manage.icon_css.hash,
+        }}, w) catch @panic("Failed to render error page");
+        body.end() catch @panic("Failed to flush rendered page");
+    }
+
+    pub fn uncaughtError(global: *Global, req: *dusty.Request, resp: *dusty.Response, err: anyerror) void {
+        std.log.info("Server: '{s}' {}", .{req.path, err});
+        resp.status = .internal_server_error;
+        resp.content_type = .html;
 
         const tags = global.storage.tags_all_with_ids(req.arena) catch @panic("Failed to get all tags");
         const error_opts = pages.ErrorOpts{
             .err = err,
         };
 
-        var buf: [std.compress.flate.max_window_len]u8 = undefined;
-        var compress_opt = compress_init(req, resp, &buf) catch @panic("Failed to initalize compression");
-        var w: *std.Io.Writer = if (compress_opt) |*c| &c.writer else resp.writer();
+        var buf_body: [8 * 1024]u8 = undefined;
+        var body = resp.stream(&buf_body) catch @panic("Failed to create response stream");
+        const w = &body.interface;
 
         pages.ErrorPage.render(.{error_opts, .{
             .tags = tags,
             .css_icons_hash = global.icon_manage.icon_css.hash,
         }}, w) catch @panic("Failed to render error page");
-        w.flush() catch @panic("Failed to flush rendered page");
+        body.end() catch @panic("Failed to flush rendered page");
     }
 };
 
@@ -171,6 +191,7 @@ pub const IconManage = struct {
             try self.data_string_bytes.writer.ensureUnusedCapacity(std.compress.flate.max_window_len);
             var c = try std.compress.flate.Compress.init(&self.data_string_bytes.writer, &buf_data, .gzip, .default);
             try c.writer.writeAll(data);
+            try c.finish();
             try c.writer.flush();
         } else {
             try self.data_string_bytes.writer.ensureUnusedCapacity(data.len);
@@ -253,8 +274,6 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
     var progress = std.Progress.start(io, .{});
     defer progress.end();
 
-
-
     var global: Global = .{
         .io = io,
         .storage = @constCast(&storage),
@@ -262,65 +281,70 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
         .progress = progress,
         .core_count = try std.Thread.getCpuCount(),
     };
-    const server_config: httpz.Config = .{
-        .address = .localhost(opts.port),  
-        .request = .{
-            // NOTE: How many form values can be sent
-            // If there are a lot of enabled tags all values might not be sent.
-            .max_form_count = 100,
-        },
+    const server_config: dusty.ServerConfig = .{
+        .listeners = &.{.{
+            .address = .{ .ip = try std.Io.net.IpAddress.parse("127.0.0.1", opts.port) },
+        }},
     };
-    var server = try httpz.Server(*Global).init(io, allocator, server_config, &global);
-    defer {
-        server.deinit();
-    }
-    var router = try server.router(.{});
+    var server = dusty.Server(Global).init(allocator, io, server_config, &global);
+    defer server.deinit();
 
-    router.get("/", latest_added_get, .{});
-    router.head("/", latest_added_head, .{});
-    router.get("/feeds", feeds_get, .{});
-    router.get("/tags", tags_get, .{});
-    router.post("/update", update_post, .{});
+    var router = &server.router;
 
-    router.get("/tag/:id/edit", tag_edit, .{});
-    router.post("/tag/:id/edit", tag_edit_post, .{});
-    // TODO: this should be POST?
-    router.get("/tag/:id/delete", tag_delete, .{});
+    router.get("/", latest_added_get);
+    router.head("/", latest_added_head);
+    // router.get("/feeds", feeds_get, .{});
+    // router.get("/tags", tags_get, .{});
+    // router.post("/update", update_post, .{});
 
-    router.get("/feed/add", feed_add_get, .{});
-    router.post("/feed/add", feed_add_post, .{});
+    // router.get("/tag/:id/edit", tag_edit, .{});
+    // router.post("/tag/:id/edit", tag_edit_post, .{});
+    // // TODO: this should be POST?
+    // router.get("/tag/:id/delete", tag_delete, .{});
 
-    router.get("/feed/pick", feed_pick_get, .{});
-    router.post("/feed/pick", feed_pick_post, .{});
+    // router.get("/feed/add", feed_add_get, .{});
+    // router.post("/feed/add", feed_add_post, .{});
 
-    router.get("/failed-requests", failed_requests_get, .{});
+    // router.get("/feed/pick", feed_pick_get, .{});
+    // router.post("/feed/pick", feed_pick_post, .{});
 
-    router.get("/feed/:id", feed_get, .{});
-    router.post("/feed/:id", feed_post, .{});
-    router.post("/feed/:id/delete", feed_delete, .{});
+    // router.get("/failed-requests", failed_requests_get, .{});
 
-    router.get("/public/*", public_get, .{});
-    router.head("/public/*", public_head, .{});
-    router.get("/icons/:filename", icons_get, .{});
-    router.get("/favicon.ico", favicon_get, .{});
+    // router.get("/feed/:id", feed_get, .{});
+    // router.post("/feed/:id", feed_post, .{});
+    // router.post("/feed/:id/delete", feed_delete, .{});
 
-    if (@import("builtin").mode == .debug) {
-        router.get("/sse", sse_stream, .{});
-    }
+    router.get("/public/*", public_get);
+    router.head("/public/*", public_head);
+    router.get("/icons/:filename", icons_get);
+    router.get("/favicon.ico", favicon_get);
+
+    // if (@import("builtin").mode == .debug) {
+    //     router.get("/sse", sse_stream, .{});
+    // }
 
     std.log.info("Server started at 'http://localhost:{d}'", .{opts.port});
     // start the server in the current thread, blocking.
-    var listen_result = server.listen();
-    var count: i64 = 0;
-    while (listen_result == error.AddressInUse) {
-        const seconds = 1 + count;
-        io.sleep(.fromSeconds(seconds), .boot) catch @panic("Io.sleep failed");
-        std.log.warn("Address in use. Will try again in {d} second(s)", .{seconds});
-        listen_result = server.listen();
-        count += 1;
-    }
-    server.stop();
+    try server.run();
 }
+
+fn index_test(_: *Global, res: *dusty.Response) !void {
+    res.content_type = .html;
+    var buf: [256]u8 = undefined;
+    var body = try res.stream(&buf);
+    const w = &body.interface;
+
+    try w.writeAll("First chunk of data\n");
+    try w.writeAll("Second chunk of data\n");
+    try w.writeAll("Third chunk of data\n");
+    try w.flush();
+
+    try w.print("Chunk with timestamp: {d}\n", .{std.Io.Timestamp.now(res.request.io, .real).toSeconds()});
+    try w.writeAll("Final chunk!\n");
+
+    try body.end();
+}
+
 
 fn write_pick_urls(writer: *std.Io.Writer, form_data: *httpz.key_value.StringKeyValue) !void {
     var iter = form_data.iterator();
@@ -1206,48 +1230,51 @@ fn get_file(io: std.Io, allocator: std.mem.Allocator, comptime path: []const u8)
     }
 }
 
-fn public_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn public_get(global: *Global, resp: *dusty.Response) !void {
+    const req = resp.request;
     var src: ?[]const u8 = null;
     const prefix_dir = if (builtin.mode == .debug) "server" else "server/dist";
 
-    if (mem.endsWith(u8, req.url.path, "main.js")) {
+    if (mem.endsWith(u8, req.path, "main.js")) {
         src = try get_file(global.io, req.arena, prefix_dir ++ "/main.js");
-        resp.content_type = .JS;
-    } else if (mem.endsWith(u8, req.url.path, "relative-time.js")) {
+        resp.content_type = .js;
+    } else if (mem.endsWith(u8, req.path, "relative-time.js")) {
         src = try get_file(global.io, req.arena, prefix_dir ++ "/relative-time.js");
-        resp.content_type = .JS;
-    } else if (mem.endsWith(u8, req.url.path, "main.css")) {
+        resp.content_type = .js;
+    } else if (mem.endsWith(u8, req.path, "main.css")) {
         src = try get_file(global.io, req.arena, prefix_dir ++ "/main.css");
-        resp.content_type = .CSS;
-    } else if (mem.endsWith(u8, req.url.path, "icons.css")) {
+        resp.content_type = .css;
+    } else if (mem.endsWith(u8, req.path, "icons.css")) {
         src = global.icon_manage.icon_css.writer.writer.buffered();
-        resp.content_type = .CSS;
+        resp.content_type = .css;
     }
 
     if (builtin.mode == .debug) {
-        if (mem.endsWith(u8, req.url.path, "style.css")) {
+        if (mem.endsWith(u8, req.path, "style.css")) {
             src = try get_file(global.io, req.arena, prefix_dir ++ "/style.css");
-            resp.content_type = .CSS;
-        } else if (mem.endsWith(u8, req.url.path, "kelp.css")) {
+            resp.content_type = .css;
+        } else if (mem.endsWith(u8, req.path, "kelp.css")) {
             src = try get_file(global.io, req.arena, prefix_dir ++ "/kelp.css");
-            resp.content_type = .CSS;
-        } else if (mem.endsWith(u8, req.url.path, "main.css")) {
+            resp.content_type = .css;
+        } else if (mem.endsWith(u8, req.path, "main.css")) {
             src = try get_file(global.io, req.arena, prefix_dir ++ "/main.css");
-            resp.content_type = .CSS;
-        } else if (mem.endsWith(u8, req.url.path, "reload.js")) {
+            resp.content_type = .css;
+        } else if (mem.endsWith(u8, req.path, "reload.js")) {
             src = try get_file(global.io, req.arena, prefix_dir ++ "/reload.js");
-            resp.content_type = .JS;
+            resp.content_type = .js;
         }
     }
 
-    var buf: [std.compress.flate.max_window_len]u8 = undefined;
     if (src) |body| {
-        resp.header("Cache-control", "public,max-age=31536000,immutable");
+        try resp.headers.add("Cache-control", "public,max-age=31536000,immutable");
+        resp.compress = has_encoding(req, "gzip");
 
-        var compress_opt = try compress_init(req, resp, &buf);
-        var w = if (compress_opt) |*c| &c.writer else resp.writer();
+        var buf_body: [8 * 1024]u8 = undefined;
+        var resp_stream = try resp.stream(&buf_body);
+        const w = &resp_stream.interface;
+
         try w.writeAll(body);
-        try w.flush();
+        try resp_stream.end();
     }
 }
 
@@ -1260,31 +1287,32 @@ fn get_file_last_modified(io: std.Io, comptime path: []const u8) !i64 {
     return stat.mtime.toSeconds();
 }
 
-fn public_head(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn public_head(global: *Global, resp: *dusty.Response) !void {
+    const req = resp.request;
     var last_modified: ?i64 = null;
-    if (mem.endsWith(u8, req.url.path, "main.js")) {
+    if (mem.endsWith(u8, req.path, "main.js")) {
         last_modified = try get_file_last_modified(global.io, "server/main.js");
-        resp.content_type = .JS;
-    } else if (mem.endsWith(u8, req.url.path, "relative-time.js")) {
+        resp.content_type = .js;
+    } else if (mem.endsWith(u8, req.path, "relative-time.js")) {
         last_modified = try get_file_last_modified(global.io, "server/relative-time.js");
-        resp.content_type = .JS;
-    } else if (mem.endsWith(u8, req.url.path, "reload.js")) {
+        resp.content_type = .js;
+    } else if (mem.endsWith(u8, req.path, "reload.js")) {
         last_modified = try get_file_last_modified(global.io, "server/reload.js");
-        resp.content_type = .JS;
-    } else if (mem.endsWith(u8, req.url.path, "style.css")) {
+        resp.content_type = .js;
+    } else if (mem.endsWith(u8, req.path, "style.css")) {
         last_modified = try get_file_last_modified(global.io, "server/style.css");
-        resp.content_type = .CSS;
+        resp.content_type = .css;
     }
 
     if (last_modified) |val| {
         const etag_out = try std.fmt.allocPrint(req.arena, "\"{x}\"", .{val});
-        resp.header("Etag", etag_out);
+        try resp.headers.add("Etag", etag_out);
     }
 }
 
-fn icons_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
-    const filename_raw = req.params.get("filename") orelse return error.NoFileName;
-    var iter = mem.splitScalar(u8, filename_raw, '.');
+fn icons_get(global: *Global, filename: dusty.Path("filename", []const u8), resp: *dusty.Response) !void {
+    const req = resp.request;
+    var iter = mem.splitScalar(u8, filename.value, '.');
     const filename_hash = iter.first();
 
     if (try global.icon_manage.index_by_hash(req.arena, filename_hash)) |index| blk: {
@@ -1297,26 +1325,24 @@ fn icons_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
             }
         };
 
-        resp.header("Content-Type", file_type.to_content_type());
-        resp.header("Cache-control", "public,max-age=31536000,immutable");
+        try resp.headers.add("Content-Type", file_type.to_content_type());
+        try resp.headers.add("Cache-control", "public,max-age=31536000,immutable");
         if (file_type == .svg) {
-            resp.header("Content-Encoding", "gzip");
+            try resp.headers.add("Content-Encoding", "gzip");
         }
 
         resp.body = global.icon_manage.get_data_string_by_index(index);
         return;
     }
-    resp.status = 404;
+    resp.status = .not_found;
 }
 
-fn favicon_get(_: *Global, _: *httpz.Request, resp: *httpz.Response) !void {
-    resp.status = 404;
-    // resp.content_type = .ICO;
-    // resp.body = @embedFile("server/favicon.ico");
+fn favicon_get(_: *Global, resp: *dusty.Response) !void {
+    resp.status = .not_found;
 }
 
-fn has_encoding(req: *const httpz.Request, value: []const u8) bool {
-    if (req.header("accept-encoding")) |raw| {
+fn has_encoding(req: *const dusty.Request, value: []const u8) bool {
+    if (req.headers.get("accept-encoding")) |raw| {
         var iter = mem.splitScalar(u8, raw, ',');
         while (iter.next()) |encoding| {
             const trimmed = std.mem.trim(u8, encoding, &std.ascii.whitespace);
@@ -1343,39 +1369,32 @@ fn compress_init(req: *httpz.Request, resp: *httpz.Response, buf: []u8) !?std.co
     return try std.compress.flate.Compress.init(resp.writer(), buf, .gzip, .default);
 }
 
-fn latest_added_head(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn latest_added_head(global: *Global, resp: *dusty.Response) !void {
     const db = global.storage;
 
     if (try db.get_latest_change()) |latest_created| {
         const countdown = db.next_update_timestamp() catch 0 orelse 0;
-        const etag_out = try std.fmt.allocPrint(req.arena, "\"{x}-{x}-{x}\"", .{latest_created, countdown, static_files_hash});
-        _ = resp_cache(req, resp, etag_out, .{});
+        const etag_out = try std.fmt.allocPrint(resp.request.arena, "\"{x}-{x}-{x}\"", .{latest_created, countdown, static_files_hash});
+        _ = try resp_cache(resp.request, resp, etag_out, .{});
     }
     
-    resp.content_type = .HTML;
+    resp.content_type = .html;
 }
 
-fn latest_added_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn latest_added_get(global: *Global, resp: *dusty.Response) !void {
     const db = global.storage;
+    const req = resp.request;
 
     if (try db.get_latest_change()) |latest_created| {
         const countdown = db.next_update_timestamp() catch 0 orelse 0;
         const etag_out = try std.fmt.allocPrint(req.arena, "\"{x}-{x}-{x}\"", .{latest_created, countdown, static_files_hash});
-        if (resp_cache(req, resp, etag_out, .{})) {
-            resp.status = 304;
+        if (try resp_cache(req, resp, etag_out, .{})) {
+            resp.status = .not_modified;
             return;
         }
     }
     
-    resp.content_type = .HTML;
-
-    var buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress_opt = try compress_init(req, resp, &buf);
-    var w: *std.Io.Writer = if (compress_opt) |*c| &c.writer else resp.writer();
-
     const tags = try global.storage.tags_all_with_ids(req.arena);
-
-    const query = try req.query();
 
     const next_update_ts = try db.next_update_timestamp();
     const items = try db.get_items_latest_added(req.arena);
@@ -1389,7 +1408,7 @@ fn latest_added_get(global: *Global, req: *httpz.Request, resp: *httpz.Response)
         .now_sec = now_sec,
     };
 
-    if (query.get("msg")) |value| {
+    if (req.query.get("msg")) |value| {
         home_opts.display_feed_delete_msg = mem.eql(u8, "delete", value);
     }
 
@@ -1406,7 +1425,7 @@ fn latest_added_get(global: *Global, req: *httpz.Request, resp: *httpz.Response)
                 .{cookie_key, current_last_item_ts, seconds_in_4_days},
             );
 
-            resp.headers.add("Set-Cookie", cookie_value);
+            try resp.headers.add("Set-Cookie", cookie_value);
         }
 
         var ids_al = try std.ArrayList(types.Feed.ID).initCapacity(req.arena, items.len);
@@ -1422,11 +1441,18 @@ fn latest_added_get(global: *Global, req: *httpz.Request, resp: *httpz.Response)
         home_opts.cookie_last_item_ts = cookie_last_item_ts;
     }
 
+    var buf_body: [8 * 1024]u8 = undefined;
+    var body = try resp.stream(&buf_body);
+    const w = &body.interface;
+
+    resp.content_type = .html;
+    resp.compress = has_encoding(req, "gzip");
+
     try pages.HomePage.render(.{home_opts, .{
         .tags = tags,
         .css_icons_hash = global.icon_manage.icon_css.hash,
     }}, w);
-    try w.flush();
+    try body.end();
 }
 
 fn tag_delete(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
@@ -1594,12 +1620,12 @@ const CacheOptions = struct {
     cache_control: []const u8 = "no-cache",
 };
 
-fn resp_cache(req: *httpz.Request, resp: *httpz.Response, etag: []const u8, opts: CacheOptions) bool {
-    resp.header("Etag", etag);
-    resp.header("Cache-control", opts.cache_control);
+fn resp_cache(req: *const dusty.Request, resp: *dusty.Response, etag: []const u8, opts: CacheOptions) !bool {
+    try resp.header("Etag", etag);
+    try resp.header("Cache-control", opts.cache_control);
 
-    if (req.method == .GET or req.method == .HEAD) {
-        if (req.header("if-none-match")) |if_match| {
+    if (req.method == .get or req.method == .head) {
+        if (req.headers.get("if-none-match")) |if_match| {
             return mem.eql(u8, if_match, etag);
         }
     }
@@ -1755,7 +1781,7 @@ fn feeds_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
     try w.flush();
 }
 
-fn get_cookie_value(req: *httpz.Request) ?i64 {
+fn get_cookie_value(req: *const dusty.Request) ?i64 {
     const cookie = req.headers.get("cookie") orelse return null;
     const trimmed = mem.trim(u8, cookie, &std.ascii.whitespace);
     var iter = mem.splitScalar(u8, trimmed, '=');

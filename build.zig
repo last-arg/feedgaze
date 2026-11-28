@@ -161,6 +161,13 @@ fn commonModules(b: *Build, step: *CompileStep, dep_args: anytype) void {
     const zt_dep = b.dependency("zt", dep_args);
     step.root_module.addImport("zt", zt_dep.module("zt"));
 
+    const dusty_dep = b.dependency("dusty", .{
+        .target = dep_args.target,
+        .optimize = dep_args.optimize,
+        .compression = true,
+    });
+    step.root_module.addImport("dusty", dusty_dep.module("dusty"));
+
     const templates = zt.addTemplates(b, zt_dep, &.{
         b.path("src/templates/pages.zt"),
     });
