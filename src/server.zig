@@ -173,7 +173,8 @@ pub const IconManage = struct {
             try c.writer.writeAll(data);
             try c.writer.flush();
         } else {
-            try self.data_string_bytes.writer.writeAll(data);
+            try self.data_string_bytes.writer.ensureUnusedCapacity(data.len);
+            self.data_string_bytes.writer.writeAll(data) catch unreachable;
             try self.data_string_bytes.writer.flush();
         }
 
