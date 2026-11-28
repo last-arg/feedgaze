@@ -191,8 +191,8 @@ pub const IconManage = struct {
             try self.data_string_bytes.writer.ensureUnusedCapacity(std.compress.flate.max_window_len);
             var c = try std.compress.flate.Compress.init(&self.data_string_bytes.writer, &buf_data, .gzip, .default);
             try c.writer.writeAll(data);
-            try c.finish();
             try c.writer.flush();
+            try c.finish();
         } else {
             try self.data_string_bytes.writer.ensureUnusedCapacity(data.len);
             self.data_string_bytes.writer.writeAll(data) catch unreachable;
@@ -293,7 +293,7 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
 
     router.get("/", latest_added_get);
     router.head("/", latest_added_head);
-    // router.get("/feeds", feeds_get, .{});
+    router.get("/feeds", feeds_get);
     // router.get("/tags", tags_get, .{});
     // router.post("/update", update_post, .{});
 
@@ -310,7 +310,7 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
 
     // router.get("/failed-requests", failed_requests_get, .{});
 
-    // router.get("/feed/:id", feed_get, .{});
+    router.get("/feed/:id", feed_get);
     // router.post("/feed/:id", feed_post, .{});
     // router.post("/feed/:id/delete", feed_delete, .{});
 
@@ -1139,29 +1139,31 @@ fn get_field(form_data: *httpz.key_value.StringKeyValue, key: []const u8) !?[]co
     return null;
 }
 
-fn feed_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn feed_get(global: *Global, feed_id_u64: dusty.Path("id", u64), resp: *dusty.Response) !void {
     const db = global.storage;
-    const id_raw = req.params.get("id") orelse return error.FailedToParseIdParam;
-    const feed_id_u64 = std.fmt.parseUnsigned(u64, id_raw, 10) catch return error.InvalidIdParam;
-    const feed_id: types.Feed.ID = @enumFromInt(feed_id_u64);
+    const req = resp.request;
+    // const id_raw = req.params.get("id") orelse return error.FailedToParseIdParam;
+    // const feed_id_u64 = std.fmt.parseUnsigned(u64, id_raw, 10) catch return error.InvalidIdParam;
+    const feed_id: types.Feed.ID = @fromBackingInt(feed_id_u64.value);
     // TODO: maybe can also get 'last_update' and 'next_update' with one query?
     const feed = db.feed_with_id(req.arena, feed_id) catch {
         return error.DatabaseFailure;
     } orelse {
-        resp.status = 404;
+        resp.status = .not_found;
         resp.body = "Feed not found";
         return;
     };
 
-    resp.content_type = .HTML;
-
     if (try db.get_latest_feed_change(feed_id)) |latest| {
         const etag_out = try std.fmt.allocPrint(req.arena, "\"{x}-{x}\"", .{latest, static_files_hash});
-        if (resp_cache(req, resp, etag_out, .{})) {
-            resp.status = 304;
+        if (try resp_cache(req, resp, etag_out, .{})) {
+            resp.status = .not_modified;
             return;
         }
     }
+
+    resp.content_type = .html;
+    resp.compress = has_encoding(req, "gzip");
 
     const tags = try global.storage.tags_all_with_ids(req.arena);
 
@@ -1172,11 +1174,7 @@ fn feed_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
         else "";
 
 
-    var buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress_opt = try compress_init(req, resp, &buf);
-    var w: *std.Io.Writer = if (compress_opt) |*c| &c.writer else resp.writer();
-
-    const query_kv = try req.query();
+    const query_kv = req.query;
 
     var buf_tag: [128]u8 = undefined;
     var write_title: std.Io.Writer = .fixed(&buf_tag);
@@ -1208,12 +1206,16 @@ fn feed_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
     if (util.uri_eql(page_url, feed.feed_url)) {
         feed_opts.html_opts = try db.html_selector_get(req.arena, feed.feed_id);
     }
+
+    var buf_body: [8 * 1024]u8 = undefined;
+    var body = try resp.stream(&buf_body);
+    const w = &body.interface;
     
     try pages.FeedPage.render(.{feed_opts, .{
         .tags = tags,
         .css_icons_hash = global.icon_manage.icon_css.hash,
     }}, w);
-    try w.flush();
+    try body.end();
 }
 
 fn get_file(io: std.Io, allocator: std.mem.Allocator, comptime path: []const u8) ![]const u8 {
@@ -1328,7 +1330,9 @@ fn icons_get(global: *Global, filename: dusty.Path("filename", []const u8), resp
         try resp.headers.add("Content-Type", file_type.to_content_type());
         try resp.headers.add("Cache-control", "public,max-age=31536000,immutable");
         if (file_type == .svg) {
+            // resp.content_type = .svg;
             try resp.headers.add("Content-Encoding", "gzip");
+        } else {
         }
 
         resp.body = global.icon_manage.get_data_string_by_index(index);
@@ -1355,7 +1359,6 @@ fn has_encoding(req: *const dusty.Request, value: []const u8) bool {
     return false;
 }
 
-const gzip_header_size = 16;
 fn compress_init(req: *httpz.Request, resp: *httpz.Response, buf: []u8) !?std.compress.flate.Compress { 
     if (!has_encoding(req, "gzip")) {
         return null;
@@ -1393,6 +1396,9 @@ fn latest_added_get(global: *Global, resp: *dusty.Response) !void {
             return;
         }
     }
+
+    resp.content_type = .html;
+    resp.compress = has_encoding(req, "gzip");
     
     const tags = try global.storage.tags_all_with_ids(req.arena);
 
@@ -1444,9 +1450,6 @@ fn latest_added_get(global: *Global, resp: *dusty.Response) !void {
     var buf_body: [8 * 1024]u8 = undefined;
     var body = try resp.stream(&buf_body);
     const w = &body.interface;
-
-    resp.content_type = .html;
-    resp.compress = has_encoding(req, "gzip");
 
     try pages.HomePage.render(.{home_opts, .{
         .tags = tags,
@@ -1567,7 +1570,7 @@ fn tag_edit(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
 
     const tags = try global.storage.tags_all_with_ids(req.arena);
     
-    const query_kv = try req.query();
+    const query_kv = req.query;
     if (query_kv.get("success")) |_| {
         tag_edit_opts.query_is_success = true;
     } else if (query_kv.get("error")) |val| {
@@ -1633,24 +1636,22 @@ fn resp_cache(req: *const dusty.Request, resp: *dusty.Response, etag: []const u8
     return false;
 }
 
-fn feeds_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn feeds_get(global: *Global, resp: *dusty.Response) !void {
+    const req = resp.request;
     const db = global.storage;
 
     if (try db.get_latest_change()) |latest_created| {
         const etag_out = try std.fmt.allocPrint(req.arena, "\"{x}-{x}\"", .{latest_created, static_files_hash});
-        if (resp_cache(req, resp, etag_out, .{})) {
-            resp.status = 304;
+        if (try resp_cache(req, resp, etag_out, .{})) {
+            resp.status = .not_modified;
             return;
         }
     }
-    
-    resp.content_type = .HTML;
 
-    var buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress_opt = try compress_init(req, resp, &buf);
-    var w: *std.Io.Writer = if (compress_opt) |*c| &c.writer else resp.writer();
+    resp.content_type = .html;
+    resp.compress = has_encoding(req, "gzip");
 
-    const query = try req.query();
+    const query = req.query;
     const search_value = if (query.get("search")) |val| mem.trim(u8, val, &std.ascii.whitespace) else null;
 
     var tags_active = try std.ArrayList(feed_types.SqliteId).initCapacity(req.arena, query.len);
@@ -1658,7 +1659,9 @@ fn feeds_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
 
     const tags = try db.tags_all_with_ids(req.arena);
 
-    for (query.keys[0..query.len], query.values[0..query.len]) |key, value| {
+    for (req.query.entries()) |entry| {
+        const key = entry.key;
+        const value = entry.value;
         if (!mem.eql(u8, "tag", key)) continue;
 
         for (tags) |tag| {
@@ -1735,7 +1738,9 @@ fn feeds_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
             var w_arr = new_url_arr.writer;
 
             w_arr.writeAll("/feeds?") catch unreachable;
-            for (query.keys[0..query.len], query.values[0..query.len]) |key, value| {
+            for (req.query.entries()) |entry| {
+                const key = entry.key;
+                const value = entry.value;
                 if (mem.eql(u8, "tag", key) or
                     mem.eql(u8, "untagged", key) or
                     mem.eql(u8, "search", key)
@@ -1770,6 +1775,10 @@ fn feeds_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
             };
         }
     }
+
+    var buf_body: [8 * 1024]u8 = undefined;
+    var body = try resp.stream(&buf_body);
+    const w = &body.interface;
 
     try pages.FeedsPage.render(.{feeds_opts, .{
         .tags = tags,
