@@ -304,8 +304,8 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
     // router.get("/failed-requests", failed_requests_get, .{});
 
     router.get("/feed/:id", feed_get);
-    // router.post("/feed/:id", feed_post, .{});
-    // router.post("/feed/:id/delete", feed_delete, .{});
+    router.post("/feed/:id", feed_put);
+    router.post("/feed/:id/delete", feed_delete);
 
     router.get("/public/*", public_get);
     router.head("/public/*", public_head);
@@ -943,24 +943,24 @@ fn feed_add_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !vo
     try w.flush();
 }
 
-fn feed_delete(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn feed_delete(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
     const feed_id_raw = req.params.get("id") orelse return error.FailedToParseIdParam;
     const feed_id_u64 = std.fmt.parseUnsigned(u64, feed_id_raw, 10) catch return error.InvalidIdParam;
     const feed_id: types.Feed.ID = @enumFromInt(feed_id_u64);
 
     const db = global.storage;
-    resp.status = 301;
+    resp.status = .moved_permanently;
     db.deleteFeed(feed_id) catch {
         // On failure redirect to feed page. Display error message
         const url_redirect = try std.fmt.allocPrint(req.arena, "/feed/{d}/?error={f}", .{feed_id, UrlQueryError.delete});
-        resp.header("Location", url_redirect);
+        try resp.header("Location", url_redirect);
         return;
     };
 
-    resp.header("Location", "/?msg=delete");
+    try resp.header("Location", "/?msg=delete");
 }
 
-fn feed_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn feed_put(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
     const form_data = try req.formData();
     const action = form_data.get("action") orelse return error.MissingFormAction;
 
@@ -970,7 +970,7 @@ fn feed_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
     }
 
     if (!mem.eql(u8, action, "save")) {
-        resp.status = 400;
+        resp.status = .bad_request;
         return;
     }
 
@@ -984,7 +984,9 @@ fn feed_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
 
     var tags: std.ArrayList([]const u8) = .empty;
     defer tags.deinit(req.arena);
-    for (form_data.keys[0..form_data.len], form_data.values[0..form_data.len]) |key, value| {
+    for (form_data.entries()) |entry| {
+        const key = entry.key;
+        const value = entry.value;
         if (mem.eql(u8, "tag", key)) {
             try tags.append(req.arena, value);
         }
@@ -1003,8 +1005,8 @@ fn feed_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
 
     const icon_url_trimmed = mem.trim(u8, icon_url, &std.ascii.whitespace);
     if (icon_url_trimmed.len >= icon_input_max_size) {
-        const url_redirect = try std.fmt.allocPrint(req.arena, "{s}?error={f}", .{req.url.path, UrlQueryError.icon_too_large});
-        resp.header("Location", url_redirect);
+        const url_redirect = try std.fmt.allocPrint(req.arena, "{s}?error={f}", .{req.path, UrlQueryError.icon_too_large});
+        try resp.header("Location", url_redirect);
         return;
     }
 
@@ -1069,7 +1071,7 @@ fn feed_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
         break :blk .unassigned;
     };
 
-    resp.status = 303;
+    resp.status = .see_other;
     const fields: Storage.FeedFields = .{
         .feed_id = feed_id,
         .title = title,
@@ -1079,16 +1081,16 @@ fn feed_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
     };
     db.update_feed_fields(req.arena, fields) catch |err| {
         std.log.err("Failed to update feed. Error {}", .{err});
-        const url_redirect = try std.fmt.allocPrint(req.arena, "{s}?error={f}", .{req.url.path, UrlQueryError.feed});
-        resp.header("Location", url_redirect);
+        const url_redirect = try std.fmt.allocPrint(req.arena, "{s}?error={f}", .{req.path, UrlQueryError.feed});
+        try resp.header("Location", url_redirect);
         return;
     };
 
     if (try db.html_selector_has(feed_id)) {
         const selector_item = get_field(form_data, "html-item-selector") catch return error.MissingFormFieldHtmlItemSelector;
         if (selector_item == null) {
-            const url_redirect = try std.fmt.allocPrint(req.arena, "{s}?error={f}", .{req.url.path, UrlQueryError.item_selector});
-            resp.header("Location", url_redirect);
+            const url_redirect = try std.fmt.allocPrint(req.arena, "{s}?error={f}", .{req.path, UrlQueryError.item_selector});
+            try resp.header("Location", url_redirect);
             return;
         }
 
@@ -1101,17 +1103,17 @@ fn feed_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
         };
 
         db.html_selector_add(feed_id, update_fields) catch {
-            const url_redirect = try std.fmt.allocPrint(req.arena, "{s}?error={f}", .{req.url.path, UrlQueryError.html});
-            resp.header("Location", url_redirect);
+            const url_redirect = try std.fmt.allocPrint(req.arena, "{s}?error={f}", .{req.path, UrlQueryError.html});
+            try resp.header("Location", url_redirect);
             return;
         };
     }
 
-    const url_redirect = try std.fmt.allocPrint(req.arena, "{s}?success=", .{req.url.path});
-    resp.header("Location", url_redirect);
+    const url_redirect = try std.fmt.allocPrint(req.arena, "{s}?success=", .{req.path});
+    try resp.header("Location", url_redirect);
 }
 
-fn get_field(form_data: *httpz.key_value.StringKeyValue, key: []const u8) !?[]const u8 {
+fn get_field(form_data: *dusty.Params, key: []const u8) !?[]const u8 {
     const value = form_data.get(key) orelse return error.MissingField;
     const trimmed = mem.trim(u8, value, &std.ascii.whitespace);
     if (trimmed.len > 0) {
