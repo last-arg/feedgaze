@@ -311,12 +311,12 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
     router.get("/icons/:filename", icons_get);
     router.get("/favicon.ico", favicon_get);
 
-    // if (@import("builtin").mode == .debug) {
-    //     var bytes: [reload_id.len / 2]u8 = undefined;
-    //     io.random(&bytes);
-    //     reload_id = std.fmt.bytesToHex(bytes, .lower);
-    //     router.get("/sse", sse_stream);
-    // }
+    if (@import("builtin").mode == .debug) {
+        var bytes: [reload_id_dev.len / 2]u8 = undefined;
+        io.random(&bytes);
+        reload_id_dev = std.fmt.bytesToHex(bytes, .lower);
+        router.get("/sse", sse_stream);
+    }
 
     try server.run();
 }
@@ -1291,8 +1291,6 @@ fn get_file_last_modified(io: std.Io, comptime path: []const u8) !i64 {
     return stat.mtime.toSeconds();
 }
 
-var reload_id: [16]u8 = undefined;
-
 fn public_head(global: *Global, resp: *dusty.Response) !void {
     const req = resp.request;
     var last_modified: ?i64 = null;
@@ -1854,14 +1852,14 @@ fn get_cookie_value(req: *const dusty.Request) ?i64 {
     return null;
 }
 
-var sse_reload_done_debug = false;
+pub var reload_id_dev: [16]u8 = undefined;
 fn sse_stream(req: *dusty.Request, resp: *dusty.Response) !void {
     req.setTimeout(.none);
 
     var buf: [128]u8 = undefined;
     var stream = try resp.startEventStream(&buf);
     // Reconnects soon after the old process is gone.
-    try stream.send("my_id", .{ .event = "reload", .retry = 200 });
+    try stream.send(&reload_id_dev, .{ .event = "reload", .retry = 500 });
     while (true) {
         try req.io.sleep(.fromSeconds(30), .awake);
         // A page that went away is only noticed on a write.

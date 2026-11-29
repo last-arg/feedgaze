@@ -59,7 +59,7 @@ pub templ Layout(title: []const u8, nav: Navigation) {
         <meta http-equiv="X-UA-Compatible" content="ie=edge" />
         <title>{title}</title>
         if (builtin.mode == .debug) {
-            {!"<script async>" ++ reload_js ++ "</script>"}
+            {!"<script async data-reload='" ++ Server.reload_id_dev  ++ "'>" ++ reload_js ++ "</script>"}
         }
         <script>
             /*! kelpui v1.6.3 | (c) Chris Ferdinandi | http://github.com/cferdinandi/kelp */

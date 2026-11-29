@@ -266,7 +266,7 @@ pub const Layout = struct {
         try zt.writeEscaped(_writer, title); // pages.zt:60:16
         try zt.writeAll(_writer, "</title>");
         if (builtin.mode == .debug) { // pages.zt:61:9
-            try zt.writeRaw(_writer, "<script async>" ++ reload_js ++ "</script>"); // pages.zt:62:13
+            try zt.writeRaw(_writer, "<script async data-reload='" ++ Server.reload_id_dev ++ "'>" ++ reload_js ++ "</script>"); // pages.zt:62:13
         }
         try zt.writeAll(_writer, "<script>\n            /*! kelpui v1.6.3 | (c) Chris Ferdinandi | http://github.com/cferdinandi/kelp */\n            \"use strict\";\n            (() => {\n              // modules/js/dark-mode-auto.js\n              var prefersDarkMode = window.matchMedia(\"(prefers-color-scheme: dark)\");\n              document.documentElement.classList.toggle(\"dark\", prefersDarkMode.matches);\n              prefersDarkMode.addEventListener(\"change\", (event) => {\n                document.documentElement.classList.toggle(\"dark\", event.matches);\n              });\n            })();\n        </script><link rel=\"stylesheet\" type=\"text/css\"");
         try zt.writeUrlAttr(_writer, "href", get_static_path("main.css")); // pages.zt:77:48

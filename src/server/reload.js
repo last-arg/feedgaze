@@ -1,22 +1,25 @@
-document.addEventListener("DOMContentLoaded", function() {
-  console.log("initialize SSE")
-  const evtSource = new EventSource("//localhost:3888/sse", {});
+// Source: https://github.com/lalinsky/dusty/blob/main/src/dev.zig
+(function(){
+    const reload = document.currentScript.dataset.reload;
+    document.addEventListener("DOMContentLoaded", function() {
+        let events = null;
+        const connect = () => {
+            events = new EventSource("//localhost:3888/sse");
+            events.addEventListener("reload", (e) => {
+                if (e.data !== reload) location.reload();
+            });
+        };
 
-  evtSource.onopen = function() {
-    console.log("open sse connection")
-  }
-
-  evtSource.error = function(evt) {
-    console.log("SSE error:", evt)
-  }
-
-  evtSource.onmessage = function (event) {
-    console.log("message event", event.data)
-  };
-
-  evtSource.addEventListener("reload", (event) => {
-    console.log("reload page");
-    // Hard refresh only works in Firefox
-    location.reload(true);
-  }, {once: true});
-});
+        // Hidden tabs let go of their connection, since browsers allow only
+        // a few per host over HTTP/1.1.
+        document.addEventListener("visibilitychange", () => {
+            if (document.hidden) {
+                events?.close();
+                events = null;
+            } else if (!events) {
+                connect();
+            }
+        });
+        if (!document.hidden) connect();
+    });
+})();
