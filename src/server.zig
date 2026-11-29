@@ -1,5 +1,4 @@
 const std = @import("std");
-const httpz = @import("httpz");
 const dusty = @import("dusty");
 const s = @import("storage.zig");
 const Storage = s.Storage;
@@ -1349,6 +1348,8 @@ fn icons_get(global: *Global, filename: dusty.Path("filename", []const u8), resp
             .file_type = file_type,
         };
 
+        // TODO: can fire and forget about this function. See how I solve
+        // icon_manage.add() race condition.
         _ = try global.icon_manage.add(.{
             .file_type = file_type,
             .icon_data = body,
@@ -1394,19 +1395,6 @@ fn has_encoding(req: *const dusty.Request, value: []const u8) bool {
     }
 
     return false;
-}
-
-fn compress_init(req: *httpz.Request, resp: *httpz.Response, buf: []u8) !?std.compress.flate.Compress { 
-    if (!has_encoding(req, "gzip")) {
-        return null;
-    }
-
-    // NOTE: make space for gzip header bytes.
-    // Because I will be reusing Response.Writer buffer.
-    // _ = try resp.writer().splatByte(' ', gzip_header_size);
-    resp.header("Content-Encoding", "gzip");
-    try resp.buffer.ensureTotalCapacity(8 * 1024);
-    return try std.compress.flate.Compress.init(resp.writer(), buf, .gzip, .default);
 }
 
 fn latest_added_head(global: *Global, resp: *dusty.Response) !void {

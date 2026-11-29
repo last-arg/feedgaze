@@ -149,9 +149,6 @@ fn commonModules(b: *Build, step: *CompileStep, dep_args: anytype) void {
     const known_folders = b.dependency("known_folders", .{});
     step.root_module.addImport("known-folders", known_folders.module("known-folders"));
 
-    const httpz = b.dependency("httpz", .{});
-    step.root_module.addImport("httpz", httpz.module("httpz"));
-
     const superhtml = b.dependency("superhtml", .{});
     step.root_module.addImport("superhtml", superhtml.module("superhtml"));
 
