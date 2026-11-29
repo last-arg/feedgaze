@@ -290,16 +290,15 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
     router.get("/tags", tags_get);
     router.post("/update", update_post);
 
-    // router.get("/tag/:id/edit", tag_edit, .{});
-    // router.post("/tag/:id/edit", tag_edit_post, .{});
-    // // TODO: this should be POST?
-    // router.get("/tag/:id/delete", tag_delete, .{});
+    router.get("/tag/:id/edit", tag_edit);
+    router.post("/tag/:id/edit", tag_edit_post);
+    router.post("/tag/:id/delete", tag_delete);
 
     router.get("/feed/add", feed_add_get);
     router.post("/feed/add", feed_add_post);
 
-    // router.get("/feed/pick", feed_pick_get, .{});
-    // router.post("/feed/pick", feed_pick_post, .{});
+    router.get("/feed/pick", feed_pick_get);
+    router.post("/feed/pick", feed_pick_post);
 
     router.get("/failed-requests", failed_requests_get);
 
@@ -313,7 +312,10 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
     router.get("/favicon.ico", favicon_get);
 
     // if (@import("builtin").mode == .debug) {
-    //     router.get("/sse", sse_stream, .{});
+    //     var bytes: [reload_id.len / 2]u8 = undefined;
+    //     io.random(&bytes);
+    //     reload_id = std.fmt.bytesToHex(bytes, .lower);
+    //     router.get("/sse", sse_stream);
     // }
 
     try server.run();
@@ -337,7 +339,7 @@ fn index_test(_: *Global, res: *dusty.Response) !void {
 }
 
 
-fn write_pick_urls(writer: *std.Io.Writer, form_data: *httpz.key_value.StringKeyValue) !void {
+fn write_pick_urls(writer: *std.Io.Writer, form_data: *dusty.Params) !void {
     var iter = form_data.iterator();
     while (iter.next()) |kv| {
         if (mem.eql(u8, "url", kv.key)) {
@@ -355,7 +357,7 @@ const selector_names = .{
     "feed-date-format",
 };
 
-fn write_selectors(writer: *std.Io.Writer, form_data: *httpz.key_value.StringKeyValue) !void {
+fn write_selectors(writer: *std.Io.Writer, form_data: *dusty.Params) !void {
     inline for (selector_names) |sel| {
         if (form_data.get(sel)) |raw| {
             const val = mem.trim(u8, raw, &std.ascii.whitespace);
@@ -411,9 +413,9 @@ fn failed_requests_get(global: *Global, req: *dusty.Request, resp: *dusty.Respon
     try body.end();
 }
 
-fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn feed_pick_post(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
     const db = global.storage;
-    resp.status = 303;
+    resp.status = .see_other;
 
     const form_data = try req.formData();
 
@@ -444,7 +446,7 @@ fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !
             try w_arr.print("&input-tags={f}", .{std.fmt.alt(c, .formatEscaped)});
         }
 
-        resp.header("Location", w_arr.buffered());
+        try resp.header("Location", w_arr.buffered());
         return;
     }
 
@@ -456,7 +458,7 @@ fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !
             try w_arr.print("&input-tags={f}", .{std.fmt.alt(c2, .formatEscaped)});
         }
 
-        resp.header("Location", w_arr.buffered());
+        try resp.header("Location", w_arr.buffered());
         return;
     };
 
@@ -475,7 +477,7 @@ fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !
         try write_pick_urls(&w_arr, form_data);
         try write_selectors(&w_arr, form_data);
 
-        resp.header("Location", w_arr.buffered());
+        try resp.header("Location", w_arr.buffered());
         return;
     }
 
@@ -493,7 +495,7 @@ fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !
             try write_pick_urls(&w_arr, form_data);
             try write_selectors(&w_arr, form_data);
 
-            resp.header("Location", w_arr.buffered());
+            try resp.header("Location", w_arr.buffered());
             return;
         };
     }
@@ -527,7 +529,7 @@ fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !
         try write_selectors(&w_arr, form_data);
         try w_arr.print("&pick-index={}", .{pick_index});
 
-        resp.header("Location", w_arr.buffered());
+        try resp.header("Location", w_arr.buffered());
         return;
     }
 
@@ -543,7 +545,7 @@ fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !
         try write_selectors(&w_arr, form_data);
         try w_arr.print("&pick-index={}", .{pick_index});
 
-        resp.header("Location", w_arr.buffered());
+        try resp.header("Location", w_arr.buffered());
         return;
     }
 
@@ -576,7 +578,7 @@ fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !
         write_pick_urls(&w_arr, form_data) catch {};
         write_selectors(&w_arr, form_data) catch {};
 
-        resp.header("Location", w_arr.buffered());
+        try resp.header("Location", w_arr.buffered());
         return;
     } orelse {
         std.log.warn("Request to '{s}' returned with status code {}", .{feed_url, client.response.?.head.status});
@@ -589,7 +591,7 @@ fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !
         write_pick_urls(&w_arr, form_data) catch {};
         write_selectors(&w_arr, form_data) catch {};
 
-        resp.header("Location", w_arr.buffered());
+        try resp.header("Location", w_arr.buffered());
 
         return;
     };
@@ -662,29 +664,25 @@ fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !
     }
 
     try w_arr.print("/feed/add?success={d}", .{feed_id});
-    resp.header("Location", w_arr.buffered());
+    try resp.header("Location", w_arr.buffered());
 }
 
-fn feed_pick_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
-    var query = try req.query();
+fn feed_pick_get(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
+    var query = req.query;
 
     const url_raw = query.get("input-url") orelse {
         const redirect = comptimePrint("/feed/add?error={f}", .{ UrlQueryError.url_missing });
-        resp.header("Location", redirect);
+        try resp.header("Location", redirect);
         return;
     }; 
 
     const url = mem.trim(u8, url_raw, &std.ascii.whitespace);
     if (url.len == 0) {
         const redirect = comptimePrint("/feed/add?error={f}", .{ UrlQueryError.url_missing });
-        resp.header("Location", redirect);
+        try resp.header("Location", redirect);
         return;
     }
         
-    var buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress_opt = try compress_init(req, resp, &buf);
-    var w: *std.Io.Writer = if (compress_opt) |*c| &c.writer else resp.writer();
-
     const tags = try global.storage.tags_all_with_ids(req.arena);
 
     const query_picked_index = if (query.get("pick-index")) |raw|
@@ -694,22 +692,22 @@ fn feed_pick_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
     var feed_pick_opts: pages.FeedPickOpts = .{
         .input_tags = query.get("input-tags") orelse "",
         .input_url = url,
-        .query = query,
-        .writer = w,
+        .query = &query,
         .query_picked_index = query_picked_index,
         .is_html_checked = blk: {
             var count: u32 = 0;
-            for (query.keys) |key| {
+            for (query.entries()) |entry| {
+                const key = entry.key;
                 count += @intFromBool(std.mem.eql(u8, "url", key));
             }
             break :blk count == query_picked_index;
         },
         .html_opts = .{
-            .selector_container = selector_value(query, "selector-container"),
-            .selector_link = selector_value(query, "selector-link"),
-            .selector_heading = selector_value(query, "selector-heading"),
-            .selector_date = selector_value(query, "selector-date"),
-            .date_format = selector_value(query, "feed-date-format"),
+            .selector_container = selector_value(&query, "selector-container"),
+            .selector_link = selector_value(&query, "selector-link"),
+            .selector_heading = selector_value(&query, "selector-heading"),
+            .selector_date = selector_value(&query, "selector-date"),
+            .date_format = selector_value(&query, "feed-date-format"),
         },
     };
 
@@ -719,6 +717,13 @@ fn feed_pick_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
         feed_pick_opts.query_error = UrlQueryError.from_string(value);
     }
 
+    resp.content_type = .html;
+    resp.compress = has_encoding(req, "gzip");
+
+    var buf_body: [8 * 1024]u8 = undefined;
+    var body = try resp.stream(&buf_body);
+    const w = &body.interface;
+
     try pages.FeedPickPage.render(.{feed_pick_opts, .{
         .tags = tags,
         .css_icons_hash = global.icon_css.hash,
@@ -726,7 +731,7 @@ fn feed_pick_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
     try w.flush();
 }
 
-fn selector_value(query: *httpz.key_value.StringKeyValue, key: []const u8) []const u8 {
+fn selector_value(query: *dusty.Params, key: []const u8) []const u8 {
     if (query.get(key)) |raw| {
         const value = mem.trim(u8, raw, &std.ascii.whitespace);
         if (value.len > 0) {
@@ -1207,7 +1212,7 @@ fn feed_get(global: *Global, feed_id_u64: dusty.Path("id", u64), resp: *dusty.Re
     var buf_body: [8 * 1024]u8 = undefined;
     var body = try resp.stream(&buf_body);
     const w = &body.interface;
-    
+
     try pages.FeedPage.render(.{feed_opts, .{
         .tags = tags,
         .css_icons_hash = global.icon_css.hash,
@@ -1285,6 +1290,8 @@ fn get_file_last_modified(io: std.Io, comptime path: []const u8) !i64 {
     const stat = try file.stat(io);
     return stat.mtime.toSeconds();
 }
+
+var reload_id: [16]u8 = undefined;
 
 fn public_head(global: *Global, resp: *dusty.Response) !void {
     const req = resp.request;
@@ -1490,36 +1497,36 @@ fn latest_added_get(global: *Global, resp: *dusty.Response) !void {
     try body.end();
 }
 
-fn tag_delete(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn tag_delete(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
     const tag_id_raw = req.params.get("id") orelse return error.FailedToParseIdParam;
     const tag_id_u64 = std.fmt.parseUnsigned(u64, tag_id_raw, 10) catch return error.InvalidIdParam;
 
     const db = global.storage;
-    resp.status = 301;
+    resp.status = .see_other;
     const tag_id: types.SqliteId = @enumFromInt(tag_id_u64);
     const tag = db.tag_with_id(req.arena, tag_id) catch {
         const redirect = comptimePrint("/tags?error={f}", .{ UrlQueryError.delete });
-        resp.header("Location", redirect);
+        try resp.header("Location", redirect);
         return;
     } orelse {
         const redirect = comptimePrint("/tags?error={f}", .{ UrlQueryError.delete });
-        resp.header("Location", redirect);
+        try resp.header("Location", redirect);
         return;
     };
 
     db.tags_remove_with_id(tag_id) catch {
         const redirect = comptimePrint("/tags?error={f}", .{ UrlQueryError.delete });
-        resp.header("Location", redirect);
+        try resp.header("Location", redirect);
         return;
     };
 
     var location_arr: std.Io.Writer.Allocating = try .initCapacity(req.arena, 64);
     errdefer location_arr.deinit();
     try location_arr.writer.print("/tags?success={s}", .{tag.name});
-    resp.header("Location", location_arr.writer.buffered());
+    try resp.header("Location", location_arr.writer.buffered());
 }
 
-fn tag_edit_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn tag_edit_post(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
     const form_data = try req.formData();
     const action = form_data.get("action") orelse return error.MissingFormAction;
 
@@ -1529,7 +1536,7 @@ fn tag_edit_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
     }
 
     if (!mem.eql(u8, action, "save")) {
-        resp.status = 400;
+        resp.status = .bad_request;
         return;
     }
 
@@ -1537,21 +1544,21 @@ fn tag_edit_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
     const tag_id = std.fmt.parseUnsigned(usize, tag_id_raw, 10) catch return error.InvalidIdParam;
 
     const db = global.storage;
-    resp.status = 301;
+    resp.status = .moved_permanently;
 
     var location_arr: std.Io.Writer.Allocating = try .initCapacity(req.arena, 64);
     errdefer location_arr.deinit();
     const tag_name_form = form_data.get("tag-name") orelse {
         const fmt = comptimePrint("/tag/{{d}}/edit?error={f}", .{ UrlQueryError.invalid_form });
         try location_arr.writer.print(fmt, .{tag_id});
-        resp.header("Location", location_arr.writer.buffered());
+        try resp.header("Location", location_arr.writer.buffered());
         return;
     };
 
     const tag_id_form_raw = form_data.get("tag-id") orelse {
         const fmt = comptimePrint("/tag/{{d}}/edit?error={f}", .{ UrlQueryError.invalid_form });
         try location_arr.writer.print(fmt, .{tag_id});
-        resp.header("Location", location_arr.writer.buffered());
+        try resp.header("Location", location_arr.writer.buffered());
         return;
     };
     const tag_id_form_u64 = std.fmt.parseUnsigned(u64, tag_id_form_raw, 10) catch return error.InvalidIdParam;
@@ -1560,10 +1567,10 @@ fn tag_edit_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
     try db.tag_update(.{ .tag_id = tag_id_form, .name = tag_name_form });
 
     try location_arr.writer.print("/tag/{d}/edit?success=", .{tag_id});
-    resp.header("Location", location_arr.writer.buffered());
+    try resp.header("Location", location_arr.writer.buffered());
 }
 
-fn tag_edit(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn tag_edit(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
     const tag_id_raw = req.params.get("id") orelse return error.FailedToParseIdParam;
     const tag_id_u64 = std.fmt.parseUnsigned(u64, tag_id_raw, 10) catch return error.InvalidIdParam;
     const tag_id: types.SqliteId = @enumFromInt(tag_id_u64);
@@ -1571,25 +1578,19 @@ fn tag_edit(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
     const db = global.storage;
 
     const tag = try db.tag_with_id(req.arena, tag_id) orelse {
-        resp.status = 301;
+        resp.status = .moved_permanently;
         const redirect = comptimePrint("/tags?error={f}", .{ UrlQueryError.missing });
-        resp.header("Location", redirect);
+        try resp.header("Location", redirect);
         return;
     };
 
     if (try db.get_tags_change()) |latest_created| {
         const etag_out = try std.fmt.allocPrint(req.arena, "\"{x}-{x}\"", .{latest_created, static_files_hash});
-        if (resp_cache(req, resp, etag_out, .{})) {
-            resp.status = 304;
+        if (try resp_cache(req, resp, etag_out, .{})) {
+            resp.status = .not_modified;
             return;
         }
     }
-
-    resp.content_type = .HTML;
-
-    var buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress_opt = try compress_init(req, resp, &buf);
-    var w: *std.Io.Writer = if (compress_opt) |*c| &c.writer else resp.writer();
 
     var buf_tag: [512]u8 = undefined;
     var write_tag: std.Io.Writer = .fixed(&buf_tag);
@@ -1608,6 +1609,13 @@ fn tag_edit(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
     } else if (query_kv.get("error")) |val| {
         tag_edit_opts.query_error = UrlQueryError.from_string(val);
     }
+
+    resp.content_type = .html;
+    resp.compress = has_encoding(req, "gzip");
+
+    var buf_body: [8 * 1024]u8 = undefined;
+    var body = try resp.stream(&buf_body);
+    const w = &body.interface;
 
     try pages.TagEditPage.render(.{tag_edit_opts, .{
         .tags = tags,
@@ -1846,35 +1854,20 @@ fn get_cookie_value(req: *const dusty.Request) ?i64 {
     return null;
 }
 
-fn sse_stream(global: *Global, _: *httpz.Request, resp: *httpz.Response) !void {
-    try resp.startEventStream(StreamContext{.io = global.io}, StreamContext.handle);
-}
-
 var sse_reload_done_debug = false;
-const StreamContext = struct {
-    io: std.Io,
+fn sse_stream(req: *dusty.Request, resp: *dusty.Response) !void {
+    req.setTimeout(.none);
 
-    fn handle(ctx: StreamContext, stream: std.Io.net.Stream) void {
-        std.log.info("Start SSE stream", .{});
-        var buf: [32]u8 = undefined;
-        var writer = stream.writer(ctx.io, &buf);
-        const w = &writer.interface;
-        w.writeAll("retry: 500\n\n") catch @panic("write: retry");
-        w.flush() catch @panic("panic flush");
-
-        if (!sse_reload_done_debug) {
-            // defer stream.close(ctx.io);
-            // defer stream.shutdown(ctx.io, .both) catch @panic("sse shutdown failed");
-
-            w.writeAll("event: reload\n") catch @panic("write: event reload");
-            w.writeAll("data: reload\n") catch @panic("write: data reload");
-            w.writeByte('\n') catch @panic("panic writeByte()");
-            w.flush() catch @panic("panic flush");
-            std.log.info("reload browser page", .{});
-            sse_reload_done_debug = true;
-        }
+    var buf: [128]u8 = undefined;
+    var stream = try resp.startEventStream(&buf);
+    // Reconnects soon after the old process is gone.
+    try stream.send("my_id", .{ .event = "reload", .retry = 200 });
+    while (true) {
+        try req.io.sleep(.fromSeconds(30), .awake);
+        // A page that went away is only noticed on a write.
+        try stream.send("", .{ .event = "ping" });
     }
-};
+}
 
 pub const UrlQueryError = enum(u8) {
     delete,

@@ -418,8 +418,7 @@ pub const FeedPickOpts = struct {
     input_url: []const u8 = "",
     input_tags: []const u8 = "",
     query_picked_index: u32 = 0,
-    query: *@import("httpz").key_value.StringKeyValue,
-    writer: *std.Io.Writer,
+    query: *@import("dusty").Params,
     is_html_checked: bool = false,
     html_opts: @import("../feed_parse.zig").HtmlOptions,
 };
@@ -465,7 +464,7 @@ pub templ FeedPickPage(opts: FeedPickOpts, nav: Navigation) {
                     <legend>Pick feed to add</legend>
 
                     <ul class="list-unstyled margin-end-0">
-                        {try render_picks(opts.query, opts.query_picked_index, opts.writer)}
+                        {!zt.fmt(render_picks, .{opts.query, opts.query_picked_index})}
                         <li>
                             <label for="url-html">
                                 <input type="radio" id="url-html" name="url-picked" value="html" checked?={opts.is_html_checked} />
@@ -540,9 +539,11 @@ pub templ FeedPickPage(opts: FeedPickOpts, nav: Navigation) {
     }
 }
 
-pub fn render_picks(query: *@import("httpz").key_value.StringKeyValue, picked_index: u32, w: *std.Io.Writer) !void {
+pub fn render_picks(query: *@import("dusty").Params, picked_index: u32, w: *std.Io.Writer) !void {
     var index: u32 = 0;
-    for (query.keys, query.values) |key, value| {
+    for (query.entries()) |entry| {
+        const key = entry.key;
+        const value = entry.value;
         if (std.mem.eql(u8, "url", key)) {
             try PickItem.render(.{value, index, index == picked_index}, w);
             index += 1;
