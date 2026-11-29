@@ -287,7 +287,7 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
     router.get("/", latest_added_get);
     router.head("/", latest_added_head);
     router.get("/feeds", feeds_get);
-    // router.get("/tags", tags_get, .{});
+    router.get("/tags", tags_get);
     // router.post("/update", update_post, .{});
 
     // router.get("/tag/:id/edit", tag_edit, .{});
@@ -1602,24 +1602,19 @@ fn tag_edit(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
     try w.flush();
 }
 
-fn tags_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn tags_get(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
     const db = global.storage;
 
     if (try db.get_tags_change()) |latest_created| {
         const etag_out = try std.fmt.allocPrint(req.arena, "\"{x}-{x}\"", .{latest_created, static_files_hash});
-        if (resp_cache(req, resp, etag_out, .{})) {
-            resp.status = 304;
+        if (try resp_cache(req, resp, etag_out, .{})) {
+            resp.status = .not_modified;
             return;
         }
     }
 
-    resp.content_type = .HTML;
 
-    var buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress_opt = try compress_init(req, resp, &buf);
-    var w: *std.Io.Writer = if (compress_opt) |*c| &c.writer else resp.writer();
-
-    const query_kv = try req.query();
+    const query_kv = req.query;
     const tags = try global.storage.tags_all_with_ids(req.arena);
 
     const tags_opts: pages.TagsContent = .{
@@ -1630,11 +1625,18 @@ fn tags_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
         },
     };
 
+    resp.content_type = .html;
+    resp.compress = has_encoding(req, "gzip");
+
+    var buf_body: [8 * 1024]u8 = undefined;
+    var body = try resp.stream(&buf_body);
+    const w = &body.interface;
+
     try pages.TagsPage.render(.{tags_opts, .{
         .tags = tags,
         .css_icons_hash = global.icon_css.hash,
     }}, w);
-    try w.flush();
+    try body.end();
 }
 
 const CacheOptions = struct {
