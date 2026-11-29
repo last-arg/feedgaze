@@ -50,6 +50,12 @@ const Global = struct {
     icon_manage: *IconManage,
     progress: std.Progress.Node,
     core_count: usize,
+    icon_css: IconCss,
+
+    pub const IconCss = struct {
+        writer: std.Io.Writer.Allocating,
+        hash: u64 = 0,
+    };
 
     pub fn notFound(global: *Global, req: *dusty.Request, resp: *dusty.Response) void {
         std.log.info("Not Found: '{s}'", .{req.path});
@@ -64,7 +70,7 @@ const Global = struct {
 
         pages.NotFoundPage.render(.{.{
             .tags = tags,
-            .css_icons_hash = global.icon_manage.icon_css.hash,
+            .css_icons_hash = global.icon_css.hash,
         }}, w) catch @panic("Failed to render error page");
         body.end() catch @panic("Failed to flush rendered page");
     }
@@ -85,60 +91,9 @@ const Global = struct {
 
         pages.ErrorPage.render(.{error_opts, .{
             .tags = tags,
-            .css_icons_hash = global.icon_manage.icon_css.hash,
+            .css_icons_hash = global.icon_css.hash,
         }}, w) catch @panic("Failed to render error page");
         body.end() catch @panic("Failed to flush rendered page");
-    }
-};
-
-const IconFileType = image.Type;
-
-pub const IconManage = struct {
-    cache: Cache,
-    allocator: std.mem.Allocator,
-    storage: Storage,
-
-    data_string_bytes: std.Io.Writer.Allocating,
-    hash_string_bytes: std.ArrayList(u8) = .empty,
-
-    icon_css: IconCss,
-
-    pub const IconCss = struct {
-        writer: std.Io.Writer.Allocating,
-        hash: u64 = 0,
-    };
-
-    const Location = struct {
-        start: u32, // inclusive
-        end: u32, // exclusive
-    };
-
-    const Cache = std.MultiArrayList(struct{
-        icon_data: Location,
-        file_type: IconFileType,
-        hash: Location,
-    });
-
-    pub fn init(allocator: mem.Allocator, storage: Storage) !@This() {
-        var css_writer: std.Io.Writer.Allocating = .init(allocator);
-        errdefer css_writer.deinit();
-
-        const all_icons = try storage.icon_all(allocator);
-        defer allocator.free(all_icons);
-
-        try init_css_data(&css_writer.writer, all_icons);
-
-
-        return .{
-            .cache = .empty,
-            .allocator = allocator,
-            .storage = storage,
-            .data_string_bytes = .init(allocator),
-            .icon_css = .{
-                .writer = css_writer,
-                .hash = hash_css(css_writer.writer.buffered()) ,
-            }
-        };
     }
 
     // Generate CSS
@@ -168,37 +123,70 @@ pub const IconManage = struct {
         }
     }
 
-    fn hash_css(data: []const u8) u64 {
+    pub fn update_css(self: *Global, icon: feed_types.IconRender) !void {
+        try append_css_data(&self.icon_css.writer.writer, icon);
+        self.icon_css.hash = hash_css(self.icon_css.writer.writer.buffered()) ;
+    }
+
+    pub fn hash_css(data: []const u8) u64 {
         var hasher = std.hash.Wyhash.init(0);
         hasher.update(data);
         return hasher.final();
     }
+};
 
-    pub fn add(self: *@This(), icon: feed_types.IconRender) !usize {
-        const data, const file_type = blk: {
-            if (image.Type.from_data(icon.icon_data)) |file_type| {
-                break :blk .{icon.icon_data, file_type};
-            } else {
-                return error.UnknownIconFileType;
-            }
+const IconFileType = image.Type;
+
+pub const IconManage = struct {
+    cache: Cache,
+    allocator: std.mem.Allocator,
+    storage: Storage,
+
+    data_string_bytes: std.Io.Writer.Allocating,
+    hash_string_bytes: std.ArrayList(u8) = .empty,
+
+
+    const Location = struct {
+        start: u32, // inclusive
+        end: u32, // exclusive
+    };
+
+    const Cache = std.MultiArrayList(struct{
+        icon_data: Location,
+        file_type: IconFileType,
+        hash: Location,
+    });
+
+    pub fn init(allocator: mem.Allocator, storage: Storage) !@This() {
+        return .{
+            .cache = .empty,
+            .allocator = allocator,
+            .storage = storage,
+            .data_string_bytes = .init(allocator),
         };
+    }
 
-        const hash_val = hash_into_pathname(@constCast(icon.etag_or_last_modified_or_hash));
+    // Because request are handle by different threads this function contains
+    // race conditions.
+    // Move all code that does not need to be here to the request function (thread)
+    // id, file_type, url, data, hash
+    // move icon_css out of here?
+    // without icon_css: data, file_type, hash
+    const IconAdd = struct {
+        file_type: image.Type,
+        icon_data: []const u8,
+        hash: []const u8,
+    };
+    pub fn add(self: *@This(), icon: IconAdd) !usize {
+        const file_type = icon.file_type;
+        const data = icon.icon_data;
 
-        const data_start = self.data_string_bytes.written().len; 
-        if (file_type == .svg) {
-            var buf_data: [std.compress.flate.max_window_len]u8 = undefined;
-            try self.data_string_bytes.writer.ensureUnusedCapacity(std.compress.flate.max_window_len);
-            var c = try std.compress.flate.Compress.init(&self.data_string_bytes.writer, &buf_data, .gzip, .default);
-            try c.writer.writeAll(data);
-            try c.writer.flush();
-            try c.finish();
-        } else {
-            try self.data_string_bytes.writer.ensureUnusedCapacity(data.len);
-            self.data_string_bytes.writer.writeAll(data) catch unreachable;
-            try self.data_string_bytes.writer.flush();
-        }
+        const hash_val = hash_into_pathname(@constCast(icon.hash));
 
+        const data_start = self.data_string_bytes.written().len;
+        try self.data_string_bytes.writer.ensureUnusedCapacity(data.len);
+        self.data_string_bytes.writer.writeAll(data) catch unreachable;
+        try self.data_string_bytes.writer.flush();
         const data_end = self.data_string_bytes.written().len; 
 
         const hash_start = self.hash_string_bytes.items.len; 
@@ -212,23 +200,14 @@ pub const IconManage = struct {
             .hash = .{ .start = @intCast(hash_start), .end = @intCast(hash_end) },
         });
 
-        try append_css_data(&self.icon_css.writer.writer, icon);
-        self.icon_css.hash = hash_css(self.icon_css.writer.writer.buffered()) ;
-
         return index;
     }
 
-    pub fn index_by_hash(self: *@This(), allocator: mem.Allocator, filename_hash: []const u8) !?usize {
+    pub fn index_by_hash(self: *@This(), filename_hash: []const u8) !?usize {
         for (self.cache.items(.hash), 0..) |hash_loc, i| {
             if (mem.eql(u8, hash_string_from_loc(self, hash_loc), filename_hash)) {
                 return i;
             }
-        }
-
-        // TODO: icon_from_hash() doesn't have to return IconRender.
-        // Just need: icon_data and etag_or_last_modified_or_hash
-        if (try self.storage.icon_from_hash(allocator, filename_hash)) |icon| {
-            return try self.add(icon);
         }
 
         return null;
@@ -271,6 +250,16 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
     var icon_manage: IconManage = try .init(allocator, storage);
     defer icon_manage.deinit();
 
+    var css_writer: std.Io.Writer.Allocating = .init(allocator);
+    defer css_writer.deinit();
+
+    {
+        const all_icons = try storage.icon_all(allocator);
+        defer allocator.free(all_icons);
+
+        try Global.init_css_data(&css_writer.writer, all_icons);
+    }
+
     var progress = std.Progress.start(io, .{});
     defer progress.end();
 
@@ -280,6 +269,10 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
         .icon_manage = &icon_manage,
         .progress = progress,
         .core_count = try std.Thread.getCpuCount(),
+        .icon_css = .{
+            .writer = css_writer,
+            .hash = Global.hash_css(css_writer.writer.buffered()) ,
+        }
     };
     const server_config: dusty.ServerConfig = .{
         .listeners = &.{.{
@@ -323,8 +316,6 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
     //     router.get("/sse", sse_stream, .{});
     // }
 
-    std.log.info("Server started at 'http://localhost:{d}'", .{opts.port});
-    // start the server in the current thread, blocking.
     try server.run();
 }
 
@@ -414,7 +405,7 @@ fn failed_requests_get(global: *Global, req: *httpz.Request, resp: *httpz.Respon
 
     try pages.FailedFeedsPage.render(.{failed_feed_opts, .{
         .tags = tags,
-        .css_icons_hash = global.icon_manage.icon_css.hash,
+        .css_icons_hash = global.icon_css.hash,
     }}, w);
     try w.flush();
 }
@@ -634,12 +625,7 @@ fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !
 
     if (feed.icon_id.is_valid()) {
         const icon = add_opts.feed_opts.icon.?;
-        _ = global.icon_manage.add(.{
-            .icon_id = feed.icon_id,
-            .icon_url = icon.url,
-            .icon_data = icon.data,
-            .etag_or_last_modified_or_hash = icon.etag_or_last_modified_or_hash,
-        }) catch |err| {
+        try global.update_css(icon) catch |err| {
             std.log.warn("Server failed to cache new feed's icon. Error: {}", .{err});
         };
     }
@@ -729,7 +715,7 @@ fn feed_pick_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
 
     try pages.FeedPickPage.render(.{feed_pick_opts, .{
         .tags = tags,
-        .css_icons_hash = global.icon_manage.icon_css.hash,
+        .css_icons_hash = global.icon_css.hash,
     }}, w);
     try w.flush();
 }
@@ -883,12 +869,7 @@ fn feed_add_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
 
     if (feed.icon_id.is_valid()) {
         const icon = add_opts.feed_opts.icon.?;
-        _ = global.icon_manage.add(.{
-            .icon_id = feed.icon_id,
-            .icon_url = icon.url,
-            .icon_data = icon.data,
-            .etag_or_last_modified_or_hash = icon.etag_or_last_modified_or_hash,
-        }) catch |err| {
+        try global.update_css(icon) catch |err| {
             std.log.warn("Server failed to cache new feed's icon. Error: {}", .{err});
         };
     }
@@ -957,7 +938,7 @@ fn feed_add_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !vo
 
     try pages.FeedAddPage.render(.{feed_add_opts, .{
         .tags = tags,
-        .css_icons_hash = global.icon_manage.icon_css.hash,
+        .css_icons_hash = global.icon_css.hash,
     }}, w);
     try w.flush();
 }
@@ -1054,7 +1035,7 @@ fn feed_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
             const cache_value = cache_control.?.etag orelse cache_control.?.last_modified;
             const icon = feed_types.Icon.init(req_http.get_uri(), resp_body, cache_value);
             const icon_id = try db.icon_upsert(icon);
-            _ = try global.icon_manage.add(.{
+            try global.update_css(.{
                 .icon_id = icon_id,
                 .icon_url = icon.url,
                 .icon_data = icon.data,
@@ -1071,7 +1052,7 @@ fn feed_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void 
             const page_uri = try std.Uri.parse(page_url);
             const icon = feed_types.Icon.init(page_uri, data, null);
             const icon_id = try db.icon_upsert(icon);
-            _ = try global.icon_manage.add(.{
+            try global.update_css(.{
                 .icon_id = icon_id,
                 .icon_url = icon.url,
                 .icon_data = icon.data,
@@ -1213,7 +1194,7 @@ fn feed_get(global: *Global, feed_id_u64: dusty.Path("id", u64), resp: *dusty.Re
     
     try pages.FeedPage.render(.{feed_opts, .{
         .tags = tags,
-        .css_icons_hash = global.icon_manage.icon_css.hash,
+        .css_icons_hash = global.icon_css.hash,
     }}, w);
     try body.end();
 }
@@ -1247,7 +1228,7 @@ fn public_get(global: *Global, resp: *dusty.Response) !void {
         src = try get_file(global.io, req.arena, prefix_dir ++ "/main.css");
         resp.content_type = .css;
     } else if (mem.endsWith(u8, req.path, "icons.css")) {
-        src = global.icon_manage.icon_css.writer.writer.buffered();
+        src = global.icon_css.writer.writer.buffered();
         resp.content_type = .css;
     }
 
@@ -1317,27 +1298,62 @@ fn icons_get(global: *Global, filename: dusty.Path("filename", []const u8), resp
     var iter = mem.splitScalar(u8, filename.value, '.');
     const filename_hash = iter.first();
 
-    if (try global.icon_manage.index_by_hash(req.arena, filename_hash)) |index| blk: {
-        // Check if file type matches
-        const file_type = global.icon_manage.cache.items(.file_type)[index];
+    var icon_result: ?struct{body: []const u8, file_type: image.Type} = null;
+
+    if (try global.icon_manage.index_by_hash(filename_hash)) |index| {
+        icon_result = .{
+            .body = global.icon_manage.get_data_string_by_index(index),
+            .file_type = global.icon_manage.cache.items(.file_type)[index],
+        };
+    } else if (try global.storage.icon_from_hash(resp.request.arena, filename_hash)) |icon| {
+        const file_type = image.Type.from_data(icon.icon_data) orelse return error.UnknownImageType;
+
+        var body = icon.icon_data;
+
+        if (file_type == .svg) {
+            var svg_writer: std.Io.Writer.Allocating = try .initCapacity(req.arena, @divFloor(body.len, 2));
+            errdefer svg_writer.deinit();
+
+            var buf_data: [std.compress.flate.max_window_len]u8 = undefined;
+            var c = try std.compress.flate.Compress.init(&svg_writer.writer, &buf_data, .gzip, .default);
+            try c.writer.writeAll(icon.icon_data);
+            try c.writer.flush();
+            try c.finish();
+
+            body = svg_writer.writer.buffered();
+        }
+
+        icon_result = .{
+            .body = body,
+            .file_type = file_type,
+        };
+
+        _ = try global.icon_manage.add(.{
+            .file_type = file_type,
+            .icon_data = body,
+            .hash = icon.etag_or_last_modified_or_hash,
+        });
+    }
+
+    if (icon_result) |result| blk: {
         if (iter.next()) |file_type_raw| if (IconFileType.from_string(file_type_raw)) |ft_req| {
-            if (file_type != ft_req) {
+            if (result.file_type != ft_req) {
                 std.log.warn("Request icon file type and current icon type don't match. Request icon type: {s}. Current icon type: {}.", .{file_type_raw, ft_req});
                 break :blk;
             }
         };
 
-        try resp.headers.add("Content-Type", file_type.to_content_type());
+        try resp.headers.add("Content-Type", result.file_type.to_content_type());
         try resp.headers.add("Cache-control", "public,max-age=31536000,immutable");
-        if (file_type == .svg) {
-            // resp.content_type = .svg;
+        if (result.file_type == .svg) {
             try resp.headers.add("Content-Encoding", "gzip");
-        } else {
         }
 
-        resp.body = global.icon_manage.get_data_string_by_index(index);
+        resp.body = result.body;
+
         return;
     }
+
     resp.status = .not_found;
 }
 
@@ -1453,7 +1469,7 @@ fn latest_added_get(global: *Global, resp: *dusty.Response) !void {
 
     try pages.HomePage.render(.{home_opts, .{
         .tags = tags,
-        .css_icons_hash = global.icon_manage.icon_css.hash,
+        .css_icons_hash = global.icon_css.hash,
     }}, w);
     try body.end();
 }
@@ -1579,7 +1595,7 @@ fn tag_edit(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
 
     try pages.TagEditPage.render(.{tag_edit_opts, .{
         .tags = tags,
-        .css_icons_hash = global.icon_manage.icon_css.hash,
+        .css_icons_hash = global.icon_css.hash,
     }}, w);
     try w.flush();
 }
@@ -1614,7 +1630,7 @@ fn tags_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
 
     try pages.TagsPage.render(.{tags_opts, .{
         .tags = tags,
-        .css_icons_hash = global.icon_manage.icon_css.hash,
+        .css_icons_hash = global.icon_css.hash,
     }}, w);
     try w.flush();
 }
@@ -1785,7 +1801,7 @@ fn feeds_get(global: *Global, resp: *dusty.Response) !void {
         .search_value = search_value orelse "",
         .has_untagged = has_untagged,
         .tags_active = tags_active.items,
-        .css_icons_hash = global.icon_manage.icon_css.hash,
+        .css_icons_hash = global.icon_css.hash,
     }}, w);
     try w.flush();
 }

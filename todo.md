@@ -1,3 +1,6 @@
+- possible race conditions:
+    - Global.update_css/append_css_data
+    - IconManage.add
 - html parsing: get date from url path?
 - replace http.zig with dusty?
 - check adding timeout to async code? Can I?
