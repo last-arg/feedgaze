@@ -288,7 +288,7 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
     router.head("/", latest_added_head);
     router.get("/feeds", feeds_get);
     router.get("/tags", tags_get);
-    // router.post("/update", update_post, .{});
+    router.post("/update", update_post);
 
     // router.get("/tag/:id/edit", tag_edit, .{});
     // router.post("/tag/:id/edit", tag_edit_post, .{});
@@ -367,8 +367,8 @@ fn write_selectors(writer: *std.Io.Writer, form_data: *httpz.key_value.StringKey
     }
 }
 
-fn update_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
-    resp.status = 303;
+fn update_post(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
+    resp.status = .see_other;
 
     if (!global.is_updating) {
         global.is_updating = true;
@@ -377,7 +377,7 @@ fn update_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !voi
         global.is_updating = false;
     }
 
-    resp.header("Location", "/");
+    try resp.header("Location", "/");
 }
 
 fn failed_requests_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
