@@ -295,13 +295,13 @@ pub fn start_server(io: std.Io, storage: Storage, opts: types.ServeOptions) !voi
     // // TODO: this should be POST?
     // router.get("/tag/:id/delete", tag_delete, .{});
 
-    // router.get("/feed/add", feed_add_get, .{});
-    // router.post("/feed/add", feed_add_post, .{});
+    router.get("/feed/add", feed_add_get);
+    router.post("/feed/add", feed_add_post);
 
     // router.get("/feed/pick", feed_pick_get, .{});
     // router.post("/feed/pick", feed_pick_post, .{});
 
-    // router.get("/failed-requests", failed_requests_get, .{});
+    router.get("/failed-requests", failed_requests_get);
 
     router.get("/feed/:id", feed_get);
     router.post("/feed/:id", feed_put);
@@ -380,21 +380,15 @@ fn update_post(global: *Global, req: *dusty.Request, resp: *dusty.Response) !voi
     try resp.header("Location", "/");
 }
 
-fn failed_requests_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn failed_requests_get(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
 
     if (try global.storage.get_feed_request_failed_change()) |latest_created| {
         const etag_out = try std.fmt.allocPrint(req.arena, "\"{x}-{x}\"", .{latest_created, static_files_hash});
-        if (resp_cache(req, resp, etag_out, .{})) {
-            resp.status = 304;
+        if (try resp_cache(req, resp, etag_out, .{})) {
+            resp.status = .not_modified;
             return;
         }
     }
-
-    resp.content_type = .HTML;
-
-    var buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress_opt = try compress_init(req, resp, &buf);
-    var w: *std.Io.Writer = if (compress_opt) |*c| &c.writer else resp.writer();
 
     const tags = try global.storage.tags_all_with_ids(req.arena);
     const failed_requests = try global.storage.request_failed_all(req.arena);
@@ -403,11 +397,18 @@ fn failed_requests_get(global: *Global, req: *httpz.Request, resp: *httpz.Respon
         .failed_requests = failed_requests,
     };
 
+    resp.content_type = .html;
+    resp.compress = has_encoding(req, "gzip");
+
+    var buf_body: [8 * 1024]u8 = undefined;
+    var body = try resp.stream(&buf_body);
+    const w = &body.interface;
+
     try pages.FailedFeedsPage.render(.{failed_feed_opts, .{
         .tags = tags,
         .css_icons_hash = global.icon_css.hash,
     }}, w);
-    try w.flush();
+    try body.end();
 }
 
 fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
@@ -625,8 +626,13 @@ fn feed_pick_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !
 
     if (feed.icon_id.is_valid()) {
         const icon = add_opts.feed_opts.icon.?;
-        try global.update_css(icon) catch |err| {
-            std.log.warn("Server failed to cache new feed's icon. Error: {}", .{err});
+        global.update_css(.{
+            .icon_id = feed.icon_id,
+            .icon_data = icon.data,
+            .icon_url = icon.url,
+            .etag_or_last_modified_or_hash = icon.etag_or_last_modified_or_hash,
+        }) catch |err| {
+            std.log.warn("Failed to add new icon to icon css file. Error: {}", .{err});
         };
     }
 
@@ -731,10 +737,10 @@ fn selector_value(query: *httpz.key_value.StringKeyValue, key: []const u8) []con
 }
 
 // TODO: on error redirect back to previous page?
-fn feed_add_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn feed_add_post(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
     const db = global.storage;
 
-    resp.status = 303;
+    resp.status = .see_other;
 
     const form_data = try req.formData();
     const url_input = form_data.get("input-url");
@@ -766,7 +772,7 @@ fn feed_add_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
                 break :blk comptimePrint("/feed/add?error={f}", .{ UrlQueryError.url_missing });
             };
 
-            resp.header("Location", location);
+            try resp.header("Location", location);
             return;
         }
 
@@ -779,7 +785,7 @@ fn feed_add_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
                 try w_arr.print("&input-tags={f}", .{std.fmt.alt(tags_comp, .formatEscaped)});
             }
 
-            resp.header("Location", w_arr.buffered());
+            try resp.header("Location", w_arr.buffered());
             return;
         };
         url_tmp = url;
@@ -795,7 +801,7 @@ fn feed_add_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
             try w_arr.print("&input-tags={f}", .{std.fmt.alt(c2, .formatEscaped)});
         }
 
-        resp.header("Location", w_arr.buffered());
+        try resp.header("Location", w_arr.buffered());
         return;
     }
 
@@ -841,7 +847,7 @@ fn feed_add_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
             const uri_final = try std.Uri.parse(url_final);
             try feed_types.resolve_and_write_url(w_arr, link.link, uri_final);
         }
-        resp.header("Location", w_arr.buffered());
+        try resp.header("Location", w_arr.buffered());
         return;
     }
 
@@ -869,8 +875,13 @@ fn feed_add_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
 
     if (feed.icon_id.is_valid()) {
         const icon = add_opts.feed_opts.icon.?;
-        try global.update_css(icon) catch |err| {
-            std.log.warn("Server failed to cache new feed's icon. Error: {}", .{err});
+        global.update_css(.{
+            .icon_id = feed.icon_id,
+            .icon_data = icon.data,
+            .icon_url = icon.url,
+            .etag_or_last_modified_or_hash = icon.etag_or_last_modified_or_hash,
+        }) catch |err| {
+            std.log.warn("Failed to add new icon to icon css file. Error: {}", .{err});
         };
     }
 
@@ -900,28 +911,24 @@ fn feed_add_post(global: *Global, req: *httpz.Request, resp: *httpz.Response) !v
     }
 
     try w_arr.print("/feed/add?success={d}", .{feed_id});
-    resp.header("Location", w_arr.buffered());
+    try resp.header("Location", w_arr.buffered());
 }
 
-fn feed_add_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !void {
+fn feed_add_get(global: *Global, req: *dusty.Request, resp: *dusty.Response) !void {
     const db = global.storage;
 
     if (try db.get_tags_change()) |latest_created| {
         const etag_out = try std.fmt.allocPrint(req.arena, "\"{x}-{x}\"", .{latest_created, static_files_hash});
-        if (resp_cache(req, resp, etag_out, .{})) {
-            resp.status = 304;
+        if (try resp_cache(req, resp, etag_out, .{})) {
+            resp.status = .not_modified;
             return;
         }
     }
 
-    var buf: [std.compress.flate.max_window_len]u8 = undefined;
-    var compress_opt = try compress_init(req, resp, &buf);
-    var w: *std.Io.Writer = if (compress_opt) |*c| &c.writer else resp.writer();
-
     const tags = try global.storage.tags_all_with_ids(req.arena);
     defer req.arena.free(tags);
 
-    var query = try req.query();
+    var query = req.query;
 
     var feed_add_opts: pages.FeedAddOpts = .{
         .input_url = query.get("input-url") orelse "",
@@ -935,6 +942,13 @@ fn feed_add_get(global: *Global, req: *httpz.Request, resp: *httpz.Response) !vo
     } else if (query.get("error")) |value| {
         feed_add_opts.query_error = UrlQueryError.from_string(value);
     }
+
+    resp.content_type = .html;
+    resp.compress = has_encoding(req, "gzip");
+
+    var buf_body: [8 * 1024]u8 = undefined;
+    var body = try resp.stream(&buf_body);
+    const w = &body.interface;
 
     try pages.FeedAddPage.render(.{feed_add_opts, .{
         .tags = tags,
@@ -1145,9 +1159,6 @@ fn feed_get(global: *Global, feed_id_u64: dusty.Path("id", u64), resp: *dusty.Re
         }
     }
 
-    resp.content_type = .html;
-    resp.compress = has_encoding(req, "gzip");
-
     const tags = try global.storage.tags_all_with_ids(req.arena);
 
     const feed_tags = try db.feed_tags(req.arena, feed.feed_id);
@@ -1189,6 +1200,9 @@ fn feed_get(global: *Global, feed_id_u64: dusty.Path("id", u64), resp: *dusty.Re
     if (util.uri_eql(page_url, feed.feed_url)) {
         feed_opts.html_opts = try db.html_selector_get(req.arena, feed.feed_id);
     }
+
+    resp.content_type = .html;
+    resp.compress = has_encoding(req, "gzip");
 
     var buf_body: [8 * 1024]u8 = undefined;
     var body = try resp.stream(&buf_body);
