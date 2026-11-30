@@ -162,7 +162,7 @@ pub const FeedsOpts = struct {
     } = null,
 };
 
-const no_title = "[no-text-content]";
+const no_title = util.no_title;
 
 fn feed_tags_slice(feed_id: feed_types.Feed.ID, feeds_tags: []const Storage.FeedTag) ?[]const Storage.FeedTag {
     var start: ?usize = null;
@@ -1100,21 +1100,13 @@ pub const ItemLink = struct {
             try zt.writeAll(_writer, "\" class=\"item-link truncate-2\"");
             try zt.writeAttr(_writer, "title", if (item.title.len > 0) item.title else no_title); // pages.zt:690:55
             try zt.writeAll(_writer, " rel=\"noreferrer noopener\">");
-            if (item.title.len > 0) { // pages.zt:691:14
-                try zt.writeEscaped(_writer, item.title); // pages.zt:691:38
-            } else {
-                try zt.writeEscaped(_writer, no_title); // pages.zt:691:54
-            }
+            try zt.writeEscaped(_writer, zt.fmt(util.write_without_newline, .{item.title})); // pages.zt:691:13
             try zt.writeAll(_writer, "</a>");
         } else {
             try zt.writeAll(_writer, "<p class=\"truncate-2\"");
             try zt.writeAttr(_writer, "title", if (item.title.len > 0) item.title else no_title); // pages.zt:694:31
             try zt.writeAll(_writer, ">");
-            if (item.title.len > 0) { // pages.zt:695:14
-                try zt.writeEscaped(_writer, item.title); // pages.zt:695:38
-            } else {
-                try zt.writeEscaped(_writer, no_title); // pages.zt:695:54
-            }
+            try zt.writeEscaped(_writer, zt.fmt(util.write_without_newline, .{item.title})); // pages.zt:695:13
             try zt.writeAll(_writer, "</p>");
         }
     }

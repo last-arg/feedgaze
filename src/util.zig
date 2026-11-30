@@ -4,6 +4,22 @@ const Datetime = zdt.Datetime;
 const html = @import("./html.zig");
 const image = @import("image.zig");
 
+pub const no_title = "[no-text-content]";
+pub fn write_without_newline(title: []const u8, writer: *std.Io.Writer) !void {
+    if (title.len == 0) {
+        try writer.writeAll(no_title);
+        return;
+    }
+
+    var iter = std.mem.splitAny(u8, title, &.{'\n', '\r'});
+    try writer.writeAll(iter.next().?);
+
+    while (iter.next()) |val| {
+        try writer.writeByte(' ');
+        try writer.writeAll(val);
+    }
+}
+
 pub fn is_url(url: []const u8) bool {
     return if (std.Uri.parse(url)) |_| true else |_| false;
 }

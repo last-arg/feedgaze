@@ -664,15 +664,15 @@ pub templ FeedsPage(opts: FeedsOpts, nav: Navigation) {
     }
 }
 
-const no_title = "[no-text-content]";
+const no_title = util.no_title;
 pub templ ItemLink(item: feed_types.FeedItemRender) {
     if (item.link) |link| {
         <a href="{link}" class="item-link truncate-2" title={if (item.title.len > 0) item.title else no_title} rel="noreferrer noopener">
-            {if (item.title.len > 0) item.title else no_title}
+            {zt.fmt(util.write_without_newline, .{item.title})}
         </a>
     } else {
         <p class="truncate-2" title={if (item.title.len > 0) item.title else no_title}>
-            {if (item.title.len > 0) item.title else no_title}
+            {zt.fmt(util.write_without_newline, .{item.title})}
         </p>
     }
 }
