@@ -152,6 +152,9 @@ fn commonModules(b: *Build, step: *CompileStep, dep_args: anytype) void {
     const superhtml = b.dependency("superhtml", .{});
     step.root_module.addImport("superhtml", superhtml.module("superhtml"));
 
+    const html = b.dependency("html", .{});
+    step.root_module.addImport("html", html.module("html"));
+
     const zignal = b.dependency("zignal", dep_args);
     step.root_module.addImport("zignal", zignal.module("zignal"));
 

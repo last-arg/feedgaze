@@ -9,15 +9,15 @@ pub const std_options: std.Options = .{
     // This sets log level based on scope.
     // This overrides global log_level
     // .log_scope_levels = &.{
-    //     .{.level = .info, .scope = .@"html/hhhhhhhhhhhhhhtokenizer"},
+    //     .{.level = .info, .scope = .@"html/tokenizer"},
     //     .{.level = .info, .scope = .@"html/ast"}
-    // }hhhhh,
+    // },
     // This set global log level
     .log_level = .info,
 };
 
 pub fn main(init: std.process.Init) !void {
-    try std_http_client(init.io, init.arena);
+    // try std_http_client(init.io, init.arena);
     // try run_storage_rule_add();
     // try run_rule_transform();
     // try run_add_new_feed(init.io, init.arena);
@@ -32,7 +32,7 @@ pub fn main(init: std.process.Init) !void {
     // try tmp_icon();
     // try fetch_image();
     // try tmp_parse_icon();
-    // try tmp_parse_html();
+    try tmp_parse_html(init);
     // try tmp_iter_attrs();
 }
 
@@ -74,25 +74,23 @@ pub fn tmp_iter_attrs() !void {
     html.iter_attributes(input);
 }
 
-pub fn tmp_parse_html() !void {
-    var gen = std.heap.GeneralPurposeAllocator(.{}){};
-    var arena = std.heap.ArenaAllocator.init(gen.allocator());
-    defer arena.deinit();
-
+pub fn tmp_parse_html(init: std.process.Init) !void {
     const input = @embedFile("tmp_file");
 
     const feed_parse = @import("feed_parse.zig");
-    var f: feed_parse = .init(input);
-    const r = try f.parse(arena.allocator(), .{
+    var f: feed_parse = .init(init.io, input);
+    const r = try f.parse(init.arena.allocator(), .{
         .selector_container = ".collection-item_letter",
         .selector_heading = "h2",
         .selector_date = ".collection-item_date",
         .date_format = "DD/MM/YYYY",
-    }, .{ .feed_url = "https://www.newelofknowledge.com/letters" });
+    }, .{ .feed_url = try std.Uri.parse("https://www.newelofknowledge.com/letters") });
 
     print("title: {?s}\n", .{r.feed.title});
+    print("items.len: {d}\n", .{r.items.len});
     if (r.items.len > 0) {
-        print("link: {?s}\n", .{r.items[0].link});
+        print("link: {?f}\n", .{r.items[0].link});
+        print("date: {?d}\n", .{r.items[0].updated_timestamp});
     }
 }
 

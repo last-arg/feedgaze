@@ -8,7 +8,6 @@
 
 - website:
   - print form errors near fields where the error took place
-  - minify html
   - a11y styling
     - https://github.com/Terryc21/XcodeResources/blob/main/Colorblind_Accessibility_Guide.md
     - change info, warning, error colors where necessary

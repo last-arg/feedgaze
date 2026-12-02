@@ -41,5 +41,9 @@
             .url = "git+https://github.com/lalinsky/dusty.git#0ea8ef2994615734957e83d863361b2ade89578c",
             .hash = "dusty-0.6.0-Qdw7RsBSJwAGn6Do9diOPFyH_1l2kuO1uccDfLV5m_h_",
         },
+        .html = .{
+            .url = "git+https://github.com/SmallThingz/zhtml.git#4130c7c348fd824df72d6096fc21b3e3c53b3bd5",
+            .hash = "html-0.1.0-dtdpOrY4MACjLqjVuKONnKlwVcQdPK4BxQ9EhmbaIQ06",
+        },
     },
 }

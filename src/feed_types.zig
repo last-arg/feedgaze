@@ -98,10 +98,9 @@ pub const Feed = struct {
     };
 
     pub const Parsed = struct {
-        title: ?Location = null,
-        page_url: ?Location = null,
+        title: ?[]const u8 = null,
+        page_url: ?[]const u8 = null,
         updated_timestamp: ?i64 = null,
-        icon_id: ?u64 = null,
     };
 
     pub fn from_raw(buf: []u8, raw: Raw) !Feed {
@@ -401,9 +400,9 @@ pub const FeedItem = struct {
     pub const ID = SqliteId;
 
     pub const Parsed = struct {
-        title: ?Location = null,
-        id: ?Location = null,
-        link: ?Location = null,
+        title: ?[]const u8 = null,
+        id: ?[]const u8 = null,
+        link: ?[]const u8 = null,
         updated_timestamp: ?i64 = null,
     };
 
