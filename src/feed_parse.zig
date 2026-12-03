@@ -10,7 +10,7 @@ const dt = @import("zdt");
 const super = @import("superhtml");
 const html = @import("html");
 
-const default_item_count = @import("./app_config.zig").max_items;
+const config = @import("./app_config.zig");
 const feed_types = @import("./feed_types.zig");
 const RssDateTime = feed_types.RssDateTime;
 const AtomDateTime = feed_types.AtomDateTime;
@@ -31,9 +31,7 @@ pub const std_options: std.Options = .{
     .log_level = .info,
 };
 
-const max_title_len = 512;
-
-var buffer: [default_item_count]FeedItem.Parsed = undefined;
+var buffer: [config.max_items]FeedItem.Parsed = undefined;
 const ParsedItems = std.ArrayListUnmanaged(FeedItem.Parsed);
 items: ParsedItems = .initBuffer(&buffer),
 content: []const u8,
@@ -888,7 +886,15 @@ pub fn parse(self: *@This(), allocator: Allocator, html_options: ?HtmlOptions, o
         }
 
         if (item.title) |title| {
-            new_item.title = trim_cdata(title) ;
+            const trimmed = trim_cdata(title);
+            if (trimmed.len > config.max_title_len) {
+                new_item.title = trimmed[0..config.max_title_len];
+                if (mem.findLast(u8, new_item.title, &std.ascii.whitespace)) |index| {
+                    new_item.title = new_item.title[0..index];
+                }
+            } else {
+                new_item.title = trimmed;
+            }
         }
 
         feed_items.appendAssumeCapacity(new_item);
