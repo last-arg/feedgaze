@@ -7,7 +7,6 @@ const Uri = std.Uri;
 const sql = @import("sqlite");
 
 const dt = @import("zdt");
-const super = @import("superhtml");
 const html = @import("html");
 const zxml = @import("zxml");
 
@@ -706,33 +705,12 @@ pub fn seconds_from_datetime(raw: []const u8, now_opt: ?dt.Datetime) ?i64 {
 }
 
 pub fn getContentType(content: []const u8) ?ContentType {
-    var tokenizer: super.html.Tokenizer = .{
-        .language = .xml,
-    };
-
-    while (tokenizer.next(content)) |token| {
-        switch (token) {
-            .tag_name,
-            .attr => {},
-            .doctype => |in| {
-                if (in.name) |name| if (std.ascii.eqlIgnoreCase("html", name.slice(content))) {
-                    return .html;
-                };
-            },
-            .tag => |in| {
-                const name = in.name.slice(content);
-                if (mem.eql(u8, "feed", name)) {
-                    return .atom;
-                } else if (mem.eql(u8, "rss", name)) {
-                    return .rss;
-                } else if (std.ascii.eqlIgnoreCase("html", name)) {
-                    return .html;
-                }
-            },
-            .text,
-            .comment,
-            .parse_error => {},
-        }
+    if (mem.indexOf(u8, content, "<feed")) |_| {
+        return .atom;
+    } else if (mem.indexOf(u8, content, "<rss")) |_| {
+        return .rss;
+    } else if (mem.indexOf(u8, content, "<html")) |_| {
+        return .html;
     }
 
     return null;

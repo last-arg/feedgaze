@@ -8,7 +8,7 @@ pub const OptimizeMode = std.builtin.OptimizeMode;
 
 const anon_modules = .{
     // .{ .name = "tmp_file", .path = "./tmp/feed_urls.txt" },
-    .{ .name = "tmp_file", .path = "./tmp/lobste.rs" },
+    .{ .name = "tmp_file", .path = "./tmp/newel.html" },
     // .{ .name = "tmp_file", .path = "./test/atom.atom" },
     .{ .name = "atom.atom", .path = "./test/atom.atom" },
     .{ .name = "atom.xml", .path = "./test/atom.xml" },
@@ -106,6 +106,9 @@ pub fn build(b: *Build) !void {
         // .use_lld = false,
     });
 
+    // test_cmd.filters = &.{
+    //     "parse_atom"
+    // };
     inline for (anon_modules) |file| {
         test_cmd.root_module.addAnonymousImport(file.name, .{
             .root_source_file = b.path(file.path),
@@ -149,9 +152,6 @@ fn commonModules(b: *Build, step: *CompileStep, dep_args: anytype) void {
     const known_folders = b.dependency("known_folders", dep_args);
     step.root_module.addImport("known-folders", known_folders.module("known-folders"));
 
-    const superhtml = b.dependency("superhtml", dep_args);
-    step.root_module.addImport("superhtml", superhtml.module("superhtml"));
-
     const html = b.dependency("html", dep_args);
     step.root_module.addImport("html", html.module("html"));
 
@@ -189,7 +189,4 @@ fn commonModules(b: *Build, step: *CompileStep, dep_args: anytype) void {
         .target = dep_args.target,
         .optimize = dep_args.optimize,
     }));
-
-
-
 }
