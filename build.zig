@@ -137,23 +137,33 @@ pub fn build(b: *Build) !void {
 }
 
 fn commonModules(b: *Build, step: *CompileStep, dep_args: anytype) void {
-    const sqlite_dep = b.dependency("sqlite", .{});
+    const sqlite_dep = b.dependency("sqlite", dep_args);
     step.root_module.addImport("sqlite", sqlite_dep.module("sqlite"));
 
     const args = b.dependency("args", dep_args);
     step.root_module.addImport("zig-args", args.module("args"));
 
-    const zdt = b.dependency("zdt", .{});
+    const zdt = b.dependency("zdt", dep_args);
     step.root_module.addImport("zdt", zdt.module("zdt"));
 
-    const known_folders = b.dependency("known_folders", .{});
+    const known_folders = b.dependency("known_folders", dep_args);
     step.root_module.addImport("known-folders", known_folders.module("known-folders"));
 
-    const superhtml = b.dependency("superhtml", .{});
+    const superhtml = b.dependency("superhtml", dep_args);
     step.root_module.addImport("superhtml", superhtml.module("superhtml"));
 
-    const html = b.dependency("html", .{});
+    const html = b.dependency("html", dep_args);
     step.root_module.addImport("html", html.module("html"));
+
+    // NOTE: avoid this bug: 'https://codeberg.org/ziglang/zig/issues/31613'
+    // conflicts with 'html' (zhtml) dependency
+    const zxml_opts = .{
+        .intlen = "u64",
+        .target = dep_args.target,
+        .optimize = dep_args.optimize,
+    };
+    const zxml = b.dependency("zxml", zxml_opts);
+    step.root_module.addImport("zxml", zxml.module("zxml"));
 
     const zignal = b.dependency("zignal", dep_args);
     step.root_module.addImport("zignal", zignal.module("zignal"));

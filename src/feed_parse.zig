@@ -9,6 +9,7 @@ const sql = @import("sqlite");
 const dt = @import("zdt");
 const super = @import("superhtml");
 const html = @import("html");
+const zxml = @import("zxml");
 
 const config = @import("./app_config.zig");
 const feed_types = @import("./feed_types.zig");
@@ -141,7 +142,7 @@ fn sortItems(items: []FeedItem.Parsed) void {
     }
 }
 
-test "parseRss" {
+test parse_rss {
     var arena = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena.deinit();
 
@@ -162,22 +163,23 @@ test "parseRss" {
 
     try std.testing.expectEqualDeep(expect_feed, result.feed);
     const expect_items = [_]FeedItem{ .{
+        .title = "First date",
+        .link = try std.Uri.parse("http://liftoff.msfc.nasa.gov/news/2003/first-date.asp"),
+        .updated_timestamp = try RssDateTime.parse("Tue, 03 Jun 2004 09:39:21 GMT"),
+    }, .{
         .title = "Star City's Test",
         .link = try std.Uri.parse("http://liftoff.msfc.nasa.gov/news/2003/news-starcity.asp"),
         .updated_timestamp = try RssDateTime.parse("Tue, 03 Jun 2003 09:39:21 GMT"),
         .id = "http://liftoff.msfc.nasa.gov/2003/06/03.html#item573",
     }, .{
-        .title = "Sky watchers in Europe, Asia, and parts of Alaska and Canada will experience a &lt;a href=\"http://science.nasa.gov/headlines/y2003/30may_solareclipse.htm\"&gt;partial eclipse of the Sun&lt;/a&gt; on Saturday, May 31st.",
+        .title = "Sky watchers in Europe, Asia, and parts of Alaska and Canada will experience a partial eclipse of the Sun on Saturday, May 31st.",
     }, .{
         .title = "Third title",
         .id = "third_id",
     } };
-    _ = expect_items; // autofix
-    // 'start' is a runtime value. Need value to be runtime to coerce array
-    // into a slice.
     var start: usize = 0;
     start = 0;
-    // try std.testing.expectEqualDeep(expect_items[start..expect_items.len], result.items);
+    try std.testing.expectEqualDeep(expect_items[start..expect_items.len], result.items);
 }
 
 pub const HtmlOptions = struct {
@@ -777,7 +779,7 @@ pub fn parse(self: *@This(), allocator: Allocator, html_options: ?HtmlOptions, o
 
     const parsed = switch (ct) {
         .atom => try self.parse_atom(allocator),
-        .rss => self.parse_rss(),
+        .rss => try self.parse_rss(allocator),
         .html => if (html_options) |h_opts| try self.parse_html(allocator, h_opts) else {
             std.log.err("Failed to parse html because there are no html options.", .{});
             return error.NoHtmlOptions;
@@ -804,11 +806,11 @@ pub fn parse(self: *@This(), allocator: Allocator, html_options: ?HtmlOptions, o
     var buf_arr: [2 * 1024]u8 = undefined;
 
     if (parsed.feed.title) |title| {
-        result.feed.title = trim_cdata(title);
+        result.feed.title = title;
     }
 
     if (parsed.feed.page_url) |value| {
-        const page_url = trim_cdata(value) ;
+        const page_url = trim_cdata(value);
         if (is_relative_path(page_url)) {
             var buf: []u8 = &buf_arr;
             std.mem.copyForwards(u8, buf, page_url);
@@ -886,14 +888,39 @@ pub fn parse(self: *@This(), allocator: Allocator, html_options: ?HtmlOptions, o
         }
 
         if (item.title) |title| {
-            const trimmed = trim_cdata(title);
-            if (trimmed.len > config.max_title_len) {
-                new_item.title = trimmed[0..config.max_title_len];
-                if (mem.findLast(u8, new_item.title, &std.ascii.whitespace)) |index| {
-                    new_item.title = new_item.title[0..index];
+            const maybe_html = blk: {
+                if (mem.findScalar(u8, title, '<')) |index| {
+                    const next_index = index + @intFromBool(index - 1 < config.max_title_len);
+                    if (std.ascii.isAlphabetic(title[next_index])) {
+                        break :blk mem.findScalar(u8, title[next_index + 1..], '>') != null;
+                    }
+                }
+                break :blk false;
+            };
+
+            const title_text = blk: {
+                if (maybe_html) {
+                    const options = html.ParseOptions{
+                        .non_destructive = false,
+                    };
+                    var doc = try options.parse(allocator, @constCast(title));
+                    defer doc.deinit();
+
+                    const root = doc.root();
+                    const inner = try root.innerTextWithOptions(allocator, .{});
+                    break :blk inner.value;
+                }
+
+                break :blk title;
+            };
+
+            if (title_text.len > config.max_title_len) {
+                new_item.title = title_text[0..config.max_title_len];
+                if (mem.findLast(u8, new_item.title, &std.ascii.whitespace)) |end| {
+                    new_item.title = new_item.title[0..end];
                 }
             } else {
-                new_item.title = trimmed;
+                new_item.title = title_text;
             }
         }
 
@@ -965,169 +992,143 @@ fn is_relative_path(path: []const u8) bool {
     return false;
 }
 
-fn parse_rss(self: *@This()) ParsedFeed {
-    // const content = self.content;
+fn parse_rss(self: *@This(), allocator: Allocator) !ParsedFeed {
+    // TODO: should be able to remove @constCast() by making .content type []u8
+    const content: []u8 = @constCast(self.content);
+    var feed: Feed.Parsed = .{};
 
-    const feed: Feed.Parsed = .{};
-    // var state: RssParseState = .channel;
-    // var state_item: ?RssParseTag = null;
-    // var current_item: FeedItem.Parsed = .{};
+    const options = zxml.ParseOptions{
+        .non_destructive = true,
+        .validate_xml_characters = false,
+    };
+    var doc = try options.parse(allocator, content);
+    defer doc.deinit();
 
-    // var tokenizer: super.html.Tokenizer = .{
-    //     .language = .xml,
-    // };
+    const root = doc.nodeAt(1).?;
+    if (root.querySelector("title") orelse root.querySelector("description")) |node| {
+        if (node.innerTextRaw()) |value| {
+            feed.title = value;
+        } else {
+            std.log.warn("RSS parsing: no feed's <title> or <description> text value", .{});
+        }
+    }
 
-    // while (tokenizer.next(content)) |token| {
-    //     switch (token) {
-    //         .tag_name,
-    //         .attr => unreachable,
-    //         .doctype => {},
-    //         .tag => |tag| {
-    //             const tag_str = tag.name.slice(content);
-    //             switch (tag.kind) {
-    //                 .start => {
-    //                     state_item = RssParseTag.fromString(tag_str);
-    //                     if (state_item != null) {
-    //                         continue;
-    //                     }
+    if (root.querySelector("link")) |node| {
+        if (node.innerTextRaw()) |value| {
+            feed.page_url = value;
+        } else {
+            std.log.warn("RSS parsing: no feed's <link> text value", .{});
+        }
+    }
 
-    //                     if (RssParseState.fromString(tag_str)) |s| {
-    //                         state = s;
-    //                     }
-    //                 },
-    //                 .end => {
-    //                     if (RssParseState.fromString(tag_str)) |new_state| {
-    //                         if (new_state == .item) {
-    //                             add_or_replace_item(&self.items, current_item);
-    //                             current_item = .{};
-    //                         }
+    if (root.querySelector("pubDate") orelse root.querySelector("lastBuildDate")) |node| {
+        if (node.innerTextRaw()) |value| {
+            feed.updated_timestamp = RssDateTime.parse(value) catch
+                AtomDateTime.parse(value) catch
+                parse_wrong_rss_date(value) orelse null;
+        }
+    }
 
-    //                         state = .channel;
-    //                         state_item = null;
-    //                     }
-    //                 },
-    //                 .start_self,
-    //                 .end_self => {},
-    //             }
-    //         },
-    //         .comment => |span| {
-    //             const cdata_str = "<![CDATA[";
-    //             if (!mem.startsWith(u8, span.slice(content), cdata_str)) {
-    //                 continue;
-    //             }
+    for (try root.querySelectorAll(allocator, "item")) |node_item| {
+        var item_tmp: FeedItem.Parsed = .{};
 
-    //             const offset = span.start + cdata_str.len;
-    //             const loc: feed_types.Location = .{
-    //                 .offset = @intCast(offset),
-    //                 .len = @intCast(span.end - offset - 3),
-    //             };
-    //             parse_rss_current_state(&feed, &current_item, state, state_item, loc, content);
-    //         },
-    //         .text => |span| {
-    //             const loc: feed_types.Location = .{.offset = span.start, .len = span.end - span.start };
-    //             parse_rss_current_state(&feed, &current_item, state, state_item, loc, content);
-    //         },
-    //         .parse_error => |err| {
-    //             std.log.warn("RSS parsing error: {}\nSource: {s}", .{err.tag, err.span.slice(content)});
-    //         },
-    //     }
+        if (node_item.querySelector("title") orelse node_item.querySelector("description")) |node| {
+            if (node.innerText(allocator)) |inner| {
+                item_tmp.title = inner.value;
+            } else |err| {
+                std.log.warn("RSS parsing: no feed item's <title> or <description> text value. Error: {}", .{err});
+            }
+        } else {
+            std.log.warn("RSS parsing: failed to get feed item's <title> or <description>", .{});
+        }
 
-    // }
+        if (node_item.querySelector("link")) |node| {
+            if (node.innerTextRaw()) |value| {
+                item_tmp.link = value;
+            } else {
+                std.log.warn("RSS parsing: no feed item's <link> text value", .{});
+            }
+        } else {
+            std.log.warn("RSS parsing: failed to get feed item's <link>", .{});
+        }
+
+        if (node_item.querySelector("guid")) |node| {
+            if (node.innerTextRaw()) |value| {
+                item_tmp.id = value;
+            } else {
+                std.log.warn("RSS parsing: no feed item's <guid> text value", .{});
+            }
+        }
+
+        if (node_item.querySelector("pubDate")) |node| {
+            if (node.innerTextRaw()) |value| {
+                if (AtomDateTime.parse(value) catch RssDateTime.parse(value)) |ts| {
+                    item_tmp.updated_timestamp = ts;
+                } else |err| {
+                    std.log.warn("RSS parsing: failed to parse feed item's <pubDate> value '{s}'. Error: {}", .{value, err});
+                }
+            } else {
+                std.log.warn("RSS parsing: no feed item's <pubDate> text value", .{});
+            }
+        }
+
+        if (self.items.items.len < self.items.capacity) {
+            self.items.appendAssumeCapacity(item_tmp);
+        } else if (item_tmp.updated_timestamp) |_| {
+            try replace_item(&self.items, item_tmp);
+        }
+    }
 
     return .{ .feed = feed, .items = self.items.items };
 }
 
-fn parse_rss_current_state(
-    feed: *Feed.Parsed,
-    current_item: *FeedItem.Parsed,
-    state: RssParseState,
-    state_item: ?RssParseTag,
-    loc: feed_types.Location,
-    content: []const u8,
-) void {
-    _ = feed; // autofix
-    _ = current_item; // autofix
-    _ = state; // autofix
-    _ = state_item; // autofix
-    _ = loc; // autofix
-    _ = content; // autofix
-    // switch (state) {
-    //     .channel => if (state_item) |s| switch (s) {
-    //         .title => {
-    //             feed.title = loc;
-    //         },
-    //         .link => {
-    //             feed.page_url = loc;
-    //         },
-    //         .pubDate, .@"dc:date" => {
-    //             const date_raw = content[loc.offset..loc.offset + loc.len];
-    //             const date_str = mem.trim(u8, date_raw, &std.ascii.whitespace);
-    //             feed.updated_timestamp = RssDateTime.parse(date_str) catch 
-    //                 AtomDateTime.parse(date_str) catch
-    //                 parse_wrong_rss_date(date_str) orelse blk: {
-    //                     if (feed.page_url) |page_url_loc| {
-    //                         const end = page_url_loc.offset + page_url_loc.len;
-    //                         const page_url = content[page_url_loc.offset..end];
-    //                         std.log.warn("Failed to parse RSS date '{s}' for '{s}'", .{date_str, page_url});
-    //                     } else {
-    //                         std.log.warn("Failed to parse RSS date '{s}'", .{date_str});
-    //                     }
+fn replace_item(items: *ParsedItems, new_item: FeedItem.Parsed) !void {
+    assert(items.items.len > 0);
+    assert(items.items.len == items.capacity);
+    const updated_ts = new_item.updated_timestamp.?;
+    var iter = mem.reverseIterator(items.items);
+    var replace_index: ?usize = null;
+    var found_null_timestamp = false;
+    var max_updated_ts: i64 = std.math.maxInt(i64);
+    while (iter.next()) |item_reverse| {
+        if (item_reverse.updated_timestamp) |ts| {
+            if (ts < max_updated_ts) {
+                max_updated_ts = ts;
+                replace_index = iter.index;
+            }
+        } else {
+            found_null_timestamp = true;
+            replace_index = iter.index;
+            break;
+        }
+    }
 
-    //                     break :blk null;
-    //                 };
-    //         },
-    //         .guid, .description => {},
-
-    //     },
-    //     .item => if (state_item) |s| switch (s) {
-    //         .title => current_item.title = loc,
-    //         .description => {
-    //             if (current_item.title == null) {
-    //                 current_item.title = loc;
-    //             }
-    //         },
-    //         .guid => current_item.id = loc,
-    //         .link => current_item.link = loc,
-    //         .pubDate, .@"dc:date" => {
-    //             const date_raw = content[loc.offset..loc.offset + loc.len];
-    //             const date_str = mem.trim(u8, date_raw, &std.ascii.whitespace);
-    //             current_item.updated_timestamp = RssDateTime.parse(date_str) catch 
-    //                 AtomDateTime.parse(date_str) catch
-    //                 parse_wrong_rss_date(date_str) orelse  blk: {
-    //                     if (feed.page_url) |page_url_loc| {
-    //                         const end = page_url_loc.offset + page_url_loc.len;
-    //                         const page_url = content[page_url_loc.offset..end];
-    //                         std.log.warn("Failed to parse RSS date '{s}' for '{s}'", .{date_str, page_url});
-    //                     } else {
-    //                         std.log.warn("Failed to parse RSS date '{s}'", .{date_str});
-    //                     }
-    //                     break :blk null;
-    //                 };
-    //         },
-    //     },
-    // }
+    if (updated_ts < max_updated_ts or found_null_timestamp) {
+        const index = replace_index orelse unreachable;
+        items.replaceRangeAssumeCapacity(index, 1, &.{new_item});
+    }
 }
 
 fn get_item_node_value(allocator: Allocator, root: anytype, comptime tag_name: []const u8, comptime attr_name_opt: ?[]const u8) ![]const u8 {
     var iter = root.query(tag_name);
     const node = (try iter.next()) orelse {
-        std.log.warn("Atom parsing: failed to get feed item's <{s}> node", .{tag_name});
-        return error.NoTitleTag;
+        std.log.warn("Parsing: failed to get feed item's <{s}> node", .{tag_name});
+        return error.NoTag;
     };
 
     if (attr_name_opt) |attr_name| {
         if (node.getAttributeValueRaw(attr_name)) |value| {
             return value;
         } else {
-            std.log.warn("Atom parsing: Didn't find attribute '{s}' in <{s}>", .{attr_name, tag_name});
+            std.log.warn("Parsing: Didn't find attribute '{s}' in <{s}>", .{attr_name, tag_name});
             return error.NoAttributeInTag;
         }
     } else {
         if (node.innerTextWithOptions(allocator, .{})) |inner| {
             return inner.value;
         } else |err| {
-            std.log.warn("Atom parsing: failed to get <{s}> text value. Error: {}", .{tag_name, err});
-            return error.NoTitle;
+            std.log.warn("Parsing: failed to get <{s}> text value. Error: {}", .{tag_name, err});
+            return error.NoTagValue;
         }
     }
 }
@@ -1142,10 +1143,10 @@ fn trim_cdata(data: []const u8) []const u8 {
 }
 
 fn parse_atom(self: *@This(), allocator: Allocator) !ParsedFeed {
+    // TODO: should be able to remove @constCast() by making .content type []u8
     const content: []u8 = @constCast(self.content);
 
     const options = html.ParseOptions{ .non_destructive = true };
-    // TODO: should be able to remove @constCast() by making .content type []u8
     var doc = try options.parse(allocator, content);
     defer doc.deinit();
 
@@ -1155,7 +1156,7 @@ fn parse_atom(self: *@This(), allocator: Allocator) !ParsedFeed {
         if (node.innerTextWithOptions(allocator, .{})) |inner| {
             feed.title = inner.value;
         } else |err| {
-            std.log.warn("Failed to get feed's <title> text value. Error: {}", .{err});
+            std.log.warn("Atom parsing: failed to get feed's <title> text value. Error: {}", .{err});
         }
     }
 
@@ -1179,7 +1180,7 @@ fn parse_atom(self: *@This(), allocator: Allocator) !ParsedFeed {
             }
 
         } else |err| {
-            std.log.warn("Failed to get feed's <updated> text value. Error: {}", .{err});
+            std.log.warn("Atom parsing: failed to get feed's <updated> text value. Error: {}", .{err});
         }
     }
 
@@ -1191,58 +1192,36 @@ fn parse_atom(self: *@This(), allocator: Allocator) !ParsedFeed {
 
         if (get_item_node_value(allocator, entry, "title", null)) |value| {
             item_tmp.title = value;
-        } else |_| {
-            continue;
+        } else |err| {
+            std.log.warn("Atom parsing: failed to get feed item's <title>. Error: {}", .{err});
         }
 
         if (get_item_node_value(allocator, entry, "id", null)) |value| {
             item_tmp.id = value;
-        } else |_| {
-            continue;
+        } else |err| {
+            std.log.warn("Atom parsing: failed to get feed item's <id>. Error: {}", .{err});
         }
 
         if (get_item_node_value(allocator, entry, "link", "href")) |value| {
             item_tmp.link = value;
         } else |_| {
-            continue;
+            // std.log.warn("Atom parsing: failed to get feed item's <link>. Error: {}", .{err});
         }
 
         if (get_item_node_value(allocator, entry, "updated", null)) |value| {
             if (AtomDateTime.parse(value) catch RssDateTime.parse(value)) |ts| {
                 item_tmp.updated_timestamp = ts;
             } else |err| {
-                std.log.warn("Atom parsing: Failed to parse item's date '{s}'. Error: {}", .{value, err});
+                std.log.warn("Atom parsing: failed to parse feed item's <updated> value '{s}'. Error: {}", .{value, err});
             }
-        } else |_| {
-            continue;
+        } else |err| {
+            std.log.warn("Atom parsing: failed to get feed item's <updated>. Error: {}", .{err});
         }
 
         if (self.items.items.len < self.items.capacity) {
             self.items.appendAssumeCapacity(item_tmp);
-        } else if (item_tmp.updated_timestamp) |updated_ts| {
-            assert(self.items.items.len > 0);
-            assert(self.items.items.len == self.items.capacity);
-            var iter = mem.reverseIterator(self.items.items);
-            var replace_index: ?usize = null;
-            var found_null_timestamp = false;
-            var max_updated_ts: i64 = std.math.maxInt(i64);
-            while (iter.next()) |item| {
-                if (item.updated_timestamp) |ts| {
-                    if (ts < max_updated_ts) {
-                        max_updated_ts = ts;
-                        replace_index = iter.index;
-                    }
-                } else {
-                    found_null_timestamp = true;
-                    replace_index = iter.index;
-                    break;
-                }
-            }
-
-            if (updated_ts < max_updated_ts or found_null_timestamp) {
-                const index = replace_index orelse unreachable;
-                self.items.replaceRangeAssumeCapacity(index, 1, &.{item_tmp});
-            }
+        } else if (item_tmp.updated_timestamp) |_| {
+            try replace_item(&self.items, item_tmp);
         }
     }
 

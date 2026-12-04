@@ -45,5 +45,9 @@
             .url = "git+https://github.com/SmallThingz/zhtml.git#4130c7c348fd824df72d6096fc21b3e3c53b3bd5",
             .hash = "html-0.1.0-dtdpOrY4MACjLqjVuKONnKlwVcQdPK4BxQ9EhmbaIQ06",
         },
+        .zxml = .{
+            .url = "git+https://github.com/SmallThingz/zxml.git#a49f725161549bc3a356b943701f7cff070c1b84",
+            .hash = "zxml-0.1.0-0zo2PSIPEABnQtupUjIM7Kv88TZXSGqiNbtpafG3hdZW",
+        },
     },
 }
