@@ -1091,30 +1091,6 @@ fn replace_item(items: *ParsedItems, new_item: FeedItem.Parsed) !void {
     }
 }
 
-fn get_item_node_value(allocator: Allocator, root: anytype, comptime tag_name: []const u8, comptime attr_name_opt: ?[]const u8) ![]const u8 {
-    var iter = root.query(tag_name);
-    const node = (try iter.next()) orelse {
-        std.log.warn("Parsing: failed to get feed item's <{s}> node", .{tag_name});
-        return error.NoTag;
-    };
-
-    if (attr_name_opt) |attr_name| {
-        if (node.getAttributeValueRaw(attr_name)) |value| {
-            return value;
-        } else {
-            std.log.warn("Parsing: Didn't find attribute '{s}' in <{s}>", .{attr_name, tag_name});
-            return error.NoAttributeInTag;
-        }
-    } else {
-        if (node.innerTextWithOptions(allocator, .{})) |inner| {
-            return inner.value;
-        } else |err| {
-            std.log.warn("Parsing: failed to get <{s}> text value. Error: {}", .{tag_name, err});
-            return error.NoTagValue;
-        }
-    }
-}
-
 fn parse_atom(self: *@This(), allocator: Allocator) !ParsedFeed {
     // TODO: should be able to remove @constCast() by making .content type []u8
     const content: []u8 = @constCast(self.content);
